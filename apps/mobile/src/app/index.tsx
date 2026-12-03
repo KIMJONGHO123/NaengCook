@@ -5,7 +5,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { fridgeApi, isApiEnabled, type IngredientInput, type RecipeResponse } from '../lib/fridgeApi';
+import { fridgeApi, isApiEnabled, type IngredientInput, type RecipeResponse, type RecognizeKind } from '../lib/fridgeApi';
 
 const C = {
   bg:'#F4F7FB', surface:'#FFFFFF', blue:'#2763DC', dark:'#163E87',
@@ -18,7 +18,7 @@ type Account = { id:string; password?:string; name:string; token?:string };
 type Item = { id:string; name:string; quantity:number; unit:string; bought:string; expiry:string; storage:Storage };
 type Recipe = { id:string; name:string; emoji:string; mins:number; ingredients:string[]; steps:string[]; server?:RecipeResponse };
 type Draft = Omit<Item,'quantity'> & { quantity:string };
-type ScanRow = Draft & { selected:boolean };
+type ScanRow = Draft & { selected:boolean; rawText?:string; suggestion?:string; matched?:boolean };
 const live = isApiEnabled();
 const recipeArt: Record<string, number> = {
   tomato: require('../assets/fridge/tomato.png'),
@@ -90,6 +90,7 @@ export default function App(){
   const [scanRows,setScanRows]=useState<ScanRow[]>([]);
   const [photo,setPhoto]=useState<ImagePicker.ImagePickerAsset|null>(null);
   const [scanSource,setScanSource]=useState('');
+  const [scanKind,setScanKind]=useState<RecognizeKind>('groceries');
   const [scanError,setScanError]=useState('');
   const [pendingTab,setPendingTab]=useState<Tab>('home');
   const [id,setId]=useState(''); const [password,setPassword]=useState(''); const [name,setName]=useState(''); const [confirm,setConfirm]=useState('');
@@ -99,7 +100,7 @@ export default function App(){
   const [draft,setDraft]=useState<Draft|null>(null); const [recipe,setRecipe]=useState<Recipe|null>(null);
   const [possibleOnly,setPossibleOnly]=useState(false); const [notice,setNotice]=useState(true);
   const [message,setMessage]=useState('');
-  const items=session?(inventories[session.id]||[]):[];
+  const items=useMemo(()=>session?(inventories[session.id]||[]):[],[session,inventories]);
   const sorted=useMemo(()=>[...items].sort((a,b)=>remaining(a)-remaining(b)),[items]);
   const urgent=sorted.filter(i=>remaining(i)>=0 && remaining(i)<=3), expired=sorted.filter(i=>remaining(i)<0);
   const ranked=live && session ? remoteRecipes : !session ? RECIPES : [...RECIPES].sort((a,b)=>match(b,items)-match(a,items)||urgentCount(b,items)-urgentCount(a,items)||a.mins-b.mins);
@@ -201,8 +202,8 @@ export default function App(){
         if(!permission.granted){setScanError('카메라 권한을 허용해 주세요.');return;}
       }
       const result=camera
-        ?await ImagePicker.launchCameraAsync({quality:0.6,base64:live})
-        :await ImagePicker.launchImageLibraryAsync({quality:0.6,base64:live});
+        ?await ImagePicker.launchCameraAsync({quality:0.6})
+        :await ImagePicker.launchImageLibraryAsync({quality:0.6});
       if(result.canceled)return;
       setPhoto(result.assets[0]);setScanRows([]);setScanSource('');
     }catch{setScanError('사진을 불러올 수 없습니다. 다시 시도하세요.');}
@@ -212,8 +213,7 @@ export default function App(){
     if(!photo||!session?.token||!live||busy)return;
     setBusy(true);setScanError('');
     try{
-      if(!photo.base64)throw new Error('사진 데이터를 읽을 수 없습니다.');
-      const result=await fridgeApi.recognize(photo.base64,photo.mimeType||'image/jpeg',session.token);
+      const result=await fridgeApi.recognize(photo.uri,photo.mimeType||'image/jpeg',scanKind,session.token);
       if(!Array.isArray(result))throw new Error('인식 API 응답 형식을 확인하세요.');
       setScanRows(result.map((r,i)=>({...r,id:r.id||'recognized-'+i,name:r.name||'',quantity:String(r.quantity??1),unit:r.unit||'개',bought:r.bought||date(),expiry:r.expiry||'',storage:LOCATIONS.includes(r.storage)?r.storage:'냉장',selected:true})));
       setScanSource('서버 인식 결과');
@@ -244,7 +244,14 @@ export default function App(){
       if(live){
         if(!session.token)throw new Error('로그인이 필요합니다.');
         if(scanSource!=='서버 인식 결과')throw new Error('예시 인식 결과는 실제 DB에 등록할 수 없습니다.');
-        await fridgeApi.registerBatch(payload,session.token);
+        const failed=await fridgeApi.registerBatch(payload,session.token);
+        if(failed.length){
+          // 등록된 항목은 목록에서 빼고, 실패한 항목만 남겨 다시 시도할 수 있게 한다.
+          setScanRows(selected.filter((_,i)=>failed.includes(i)));
+          setScanError(payload.length+'개 중 '+failed.length+'개 등록에 실패했습니다. 남은 항목을 확인하고 다시 등록하세요.');
+          try{await refreshRemote(session);}catch{/* 목록 갱신 실패는 다음 새로고침에서 복구된다 */}
+          return;
+        }
         setScanRows([]);setPhoto(null);setScanSource('');
         try{await refreshRemote(session);}catch{setTab('fridge');setMessage('등록 완료. 목록 갱신에 실패했습니다. 새로고침하세요.');return;}
       }else updateItems([...items,...payload.map((r,i)=>({...r,id:'scan-'+Date.now()+'-'+i}))]);
@@ -327,13 +334,20 @@ export default function App(){
           {photo?<Image source={{uri:photo.uri}} style={s.scanImage} resizeMode="contain"/>:<View style={s.scanFrame}><Text style={s.scanIcon}>◎</Text><Text style={s.note}>식재료가 화면 안에 들어오도록 촬영</Text></View>}
         </View>
         <View style={s.quickActions}><View style={{flex:1}}><Button title="카메라 촬영" onPress={()=>capture(true)} disabled={busy}/></View><View style={{flex:1}}><Button secondary title="앨범에서 선택" onPress={()=>capture(false)} disabled={busy}/></View></View>
-        {live?<Button title={busy?'처리 중...':'인식 요청'} disabled={!photo||busy} onPress={()=>session?recognizePhoto():openAuth('login','scan')}/>:<><Text style={s.tiny}>사진 인식 서버 미연동 · 아래 예시 결과로 등록 과정을 확인할 수 있습니다.</Text><Button secondary title="예시 인식 결과 불러오기" onPress={sampleScan} disabled={busy}/></>}
+        {live?<>
+          <View style={s.chips}><Chip title="장본 물건 사진" selected={scanKind==='groceries'} onPress={()=>setScanKind('groceries')}/><Chip title="영수증" selected={scanKind==='receipt'} onPress={()=>setScanKind('receipt')}/></View>
+          <Text style={s.tiny}>선택한 사진은 재료 인식을 위해 AI 서버로 전송됩니다. 영수증의 카드·결제 정보가 보이지 않게 촬영하세요. 인식에는 최대 몇십 초가 걸릴 수 있습니다.</Text>
+          <Button title={busy?'인식 중... (잠시만 기다려 주세요)':'인식 요청'} disabled={!photo||busy} onPress={()=>session?recognizePhoto():openAuth('login','scan')}/>
+        </>:<><Text style={s.tiny}>사진 인식 서버 미연동 · 아래 예시 결과로 등록 과정을 확인할 수 있습니다.</Text><Button secondary title="예시 인식 결과 불러오기" onPress={sampleScan} disabled={busy}/></>}
         <View style={s.row}><Text style={s.section}>인식 결과</Text><Text style={s.note}>{scanRows.filter(r=>r.selected).length}개 선택</Text></View>
         {!!scanSource&&<Text style={s.note}>{scanSource} · 저장 전 정보를 확인하세요.</Text>}
         {!scanRows.length&&<View style={s.panel}><Text style={s.note}>아직 인식 결과가 없습니다.</Text></View>}
         {scanRows.map((r,i)=><View key={r.id} style={s.panel}>
           <View style={s.row}><Text style={s.section}>{String(i+1).padStart(2,'0')}  식재료</Text><Switch value={r.selected} onValueChange={v=>patchScan(r.id,{selected:v})}/></View>
+          {!!r.rawText&&<Text style={s.note}>원문 · {r.rawText}</Text>}
           <Field label="재료명" value={r.name} onChange={v=>patchScan(r.id,{name:v})}/>
+          {!!r.suggestion&&r.suggestion!==r.name&&<Pressable onPress={()=>patchScan(r.id,{name:r.suggestion!,suggestion:undefined})}><Text style={s.link}>혹시 “{r.suggestion}”인가요? 눌러서 적용</Text></Pressable>}
+          {r.matched===false&&<Text style={s.tiny}>목록에 없는 재료입니다. 이름을 확인하고 소비기한을 직접 입력하세요.</Text>}
           <View style={s.quickActions}><View style={{flex:1}}><Field label="수량" value={r.quantity} onChange={v=>patchScan(r.id,{quantity:v})} numeric/></View><View style={{flex:1}}><Field label="단위" value={r.unit} onChange={v=>patchScan(r.id,{unit:v})}/></View></View>
           <Field label="구매일" value={r.bought} onChange={v=>patchScan(r.id,{bought:v})} placeholder="YYYY-MM-DD"/>
           <Field label="소비기한" value={r.expiry} onChange={v=>patchScan(r.id,{expiry:v})} placeholder="YYYY-MM-DD"/>
@@ -375,7 +389,7 @@ export default function App(){
         <View style={s.panel}><Heading title="장보기 목록"/>{shoppingItems.length?shoppingItems.map(n=><View key={n} style={s.row}><Text style={s.label}>{n}</Text><Pressable onPress={()=>setShopping(prev=>({...prev,[session!.id]:shoppingItems.filter(x=>x!==n)}))}><Text style={s.link}>구매 완료 ✓</Text></Pressable></View>):<Text style={s.note}>추천 메뉴에서 부족한 재료를 추가해 보세요.</Text>}</View>
         <View style={s.panel}><View style={s.row}><View style={{flex:1}}><Text style={s.label}>소비기한 알림 설정 (시연)</Text><Text style={s.tiny}>실제 푸시 알림은 서버 연동 후 지원</Text></View><Switch value={notice} onValueChange={setNotice}/></View>
         {!live&&<Button title={resetCheck?'예시 데이터로 초기화 확정':'예시 데이터로 초기화'} secondary onPress={()=>{if(resetCheck){updateItems(seed());setResetCheck(false);setMessage('예시 데이터로 초기화했어요.');}else setResetCheck(true);}}/>}{resetCheck&&<Button title="초기화 취소" secondary onPress={()=>setResetCheck(false)}/>}
-        <Button danger title="로그아웃" onPress={logout}/></View><Text style={s.tiny}>{live?'서버 연결 모드':'시연 모드 · 실제 인증 및 DB 미연동'}</Text>
+        <Button danger title="로그아웃" onPress={logout}/></View><Text style={s.tiny}>{live?'서버 연결 모드 · 서버 인증 없이 냉장고 1개를 함께 사용합니다':'시연 모드 · 실제 인증 및 DB 미연동'}</Text>
       </>}
       </ScrollView>
       {!draft&&<View style={s.nav}>{TABS.map(t=><Pressable accessibilityRole="tab" accessibilityState={{selected:tab===t.id}} key={t.id} style={s.navItem} onPress={()=>{if(busy)return;if((t.id==='fridge'||t.id==='my')&&!session)openAuth('login',t.id);else go(t.id);}}><Text style={[s.navIcon,tab===t.id&&{color:C.blue}]}>{t.icon}</Text><Text style={[s.tiny,tab===t.id&&{color:C.blue,fontWeight:'800'}]}>{t.title}</Text></Pressable>)}</View>}
