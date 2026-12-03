@@ -139,6 +139,39 @@ class FridgeFlowTests {
 	}
 
 	@Test
+	void expiredIngredientsAreNotUsedForRecommendations() throws Exception {
+		// 두부가 지났고 돼지고기는 오늘까지 → 지난 두부는 보유로 치지 않고, 오늘까지인 돼지고기는 임박으로 쓴다.
+		add(Map.of("name", "두부", "quantity", 1, "unit", "모", "expirationDate", today.minusDays(1).toString()));
+		add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g", "expirationDate", today.toString()));
+
+		JsonNode list = json.readTree(mvc.perform(get("/api/recommendations").param("limit", "100"))
+			.andExpect(status().isOk())
+			.andReturn().getResponse().getContentAsString());
+		assertThat(list.size()).isPositive();
+		for (JsonNode r : list) {
+			assertThat(texts(r.get("ownedIngredients"))).doesNotContain("두부");
+			assertThat(texts(r.get("expiringIngredientsUsed"))).doesNotContain("두부");
+		}
+		assertThat(list.get(0).get("expiringIngredientsUsed").toString()).contains("돼지고기");
+
+		// 같은 재료를 지난 것과 안 지난 것 두 건 가지면 안 지난 건으로 판단한다.
+		add(Map.of("name", "두부", "quantity", 1, "unit", "모", "expirationDate", today.plusDays(20).toString()));
+		JsonNode withFresh = json.readTree(mvc.perform(get("/api/recommendations").param("limit", "100"))
+			.andReturn().getResponse().getContentAsString());
+		boolean tofuOwned = false;
+		for (JsonNode r : withFresh) {
+			assertThat(texts(r.get("expiringIngredientsUsed"))).doesNotContain("두부");
+			tofuOwned |= texts(r.get("ownedIngredients")).contains("두부");
+		}
+		assertThat(tofuOwned).isTrue();
+
+		// 전부 지났으면 추천이 없다.
+		jdbc.update("DELETE FROM user_ingredients");
+		add(Map.of("name", "계란", "quantity", 1, "unit", "개", "expirationDate", today.minusDays(3).toString()));
+		mvc.perform(get("/api/recommendations")).andExpect(jsonPath("$.length()").value(0));
+	}
+
+	@Test
 	void emptyFridgeHasNoRecommendations() throws Exception {
 		mvc.perform(get("/api/recommendations"))
 			.andExpect(status().isOk())

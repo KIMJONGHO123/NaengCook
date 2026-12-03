@@ -51,14 +51,15 @@ public class RecommendationService {
 		}
 		LocalDate today = LocalDate.now(clock);
 
-		// 1. 보유 재료: 같은 재료를 여러 건 가지고 있으면 가장 빠른 관리 날짜로 임박 여부를 판단한다.
+		// 1. 보유 재료: 유통기한이 지난 재료(관리 날짜가 오늘 이전)는 보유로 치지 않는다.
+		// 같은 재료를 여러 건 가지고 있으면 지나지 않은 것 중 가장 빠른 관리 날짜로 임박 여부를 판단한다.
 		Map<Long, LocalDate> owned = new HashMap<>();
 		jdbc.query("""
 			SELECT ingredient_id, MIN(management_date) AS earliest
-			FROM user_ingredients WHERE user_id = ? GROUP BY ingredient_id
+			FROM user_ingredients WHERE user_id = ? AND management_date >= ? GROUP BY ingredient_id
 			""", rs -> {
 			owned.put(rs.getLong("ingredient_id"), rs.getObject("earliest", LocalDate.class));
-		}, IngredientService.DEFAULT_USER_ID);
+		}, IngredientService.DEFAULT_USER_ID, today);
 		if (owned.isEmpty()) {
 			return List.of();
 		}
