@@ -188,6 +188,8 @@ class RecognitionTests {
 		assertThat(statusFor(200, refusal)).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 		assertThat(statusFor(200, incomplete)).isEqualTo(HttpStatus.BAD_GATEWAY);
 		assertThat(statusFor(200, "not json")).isEqualTo(HttpStatus.BAD_GATEWAY);
+		assertThat(statusFor(503, "{}")).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+		assertThat(statusFor(429, "{}")).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
 		assertThat(statusFor(401, "{\"error\":\"bad key\"}")).isEqualTo(HttpStatus.BAD_GATEWAY);
 		assertThat(statusFor(500, "{}")).isEqualTo(HttpStatus.BAD_GATEWAY);
 	}
