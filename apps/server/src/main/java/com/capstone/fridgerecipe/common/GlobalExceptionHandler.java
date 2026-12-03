@@ -10,6 +10,8 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -36,6 +38,16 @@ public class GlobalExceptionHandler {
 	@ExceptionHandler({MethodArgumentTypeMismatchException.class, MissingServletRequestParameterException.class})
 	ResponseEntity<Map<String, Object>> handleBadParameter(Exception e) {
 		return error(HttpStatus.BAD_REQUEST, "요청 파라미터가 올바르지 않습니다");
+	}
+
+	@ExceptionHandler(MissingServletRequestPartException.class)
+	ResponseEntity<Map<String, Object>> handleMissingPart(MissingServletRequestPartException e) {
+		return error(HttpStatus.BAD_REQUEST, e.getRequestPartName() + " 파일을 보내세요");
+	}
+
+	@ExceptionHandler(MaxUploadSizeExceededException.class)
+	ResponseEntity<Map<String, Object>> handleTooLarge(MaxUploadSizeExceededException e) {
+		return error(HttpStatus.PAYLOAD_TOO_LARGE, "이미지는 10MB 이하여야 합니다");
 	}
 
 	private ResponseEntity<Map<String, Object>> error(HttpStatus status, String message) {
