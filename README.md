@@ -2,8 +2,8 @@
 
 캡스톤 디자인 1 프로젝트 공간입니다. 4인 팀이 개발하는 AI 기반 냉장고 식재료 관리 및
 레시피 추천 모바일 앱입니다. 식재료 등록, 소비기한 관리와 임박 재료 우선 추천을 목표로 합니다.
-현재 구현은 **초기 개발 환경, `GET /api/status`, Flyway DB 스키마**입니다.
-인증, 식재료 CRUD, AI, 추천, 알림, 시드 데이터는 아직 구현하지 않았습니다.
+현재 구현은 **개발 환경, Flyway DB 스키마와 레시피 시드 데이터, 재료 CRUD·자동완성·레시피·추천 API**입니다.
+API는 `docs/api-spec.md`를 따릅니다. 인증, 사진 AI 인식, 알림, 모바일 화면 연동은 아직 구현하지 않았습니다.
 
 ## 기술 스택 및 고정 버전
 
@@ -117,6 +117,7 @@ Copy-Item apps/mobile/.env.example apps/mobile/.env
 | SPRING_PROFILES_ACTIVE | 로컬: local |
 | SERVER_ADDRESS | 선택 사항, 기본 0.0.0.0 (LAN 접근 가능) |
 | EXPO_PUBLIC_API_URL | 모바일 `.env`의 공개 API 주소 |
+| MAFRA_API_KEY | 선택 사항. 레시피 시드를 다시 만들 때만 필요한 농식품공공데이터포털 인증키 |
 
 `EXPO_PUBLIC_*` 값은 앱에 포함되므로 AI API 키, 비밀번호, 토큰을 절대 넣지 않습니다.
 운영 환경은 `SPRING_PROFILES_ACTIVE=prod`와 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를
@@ -167,7 +168,13 @@ cd apps/server
 macOS/Linux에서는 `chmod +x gradlew` 후 `./gradlew build`, `./gradlew bootRun`을 사용합니다.
 첫 실행은 Gradle과 의존성 다운로드로 시간이 걸릴 수 있습니다.
 JPA는 `ddl-auto=none`이므로 테이블을 만들지 않습니다. 서버가 시작될 때 Flyway가 `db/migration`의 SQL을 순서대로 적용합니다.
-이미 머지된 마이그레이션 파일은 고치지 말고 `V2__설명.sql`처럼 새 파일을 추가합니다.
+이미 머지된 마이그레이션 파일은 고치지 말고 `V4__설명.sql`처럼 다음 번호의 새 파일을 추가합니다.
+V2는 카테고리·기본 사용자, V3는 레시피 537개 시드입니다. V3는 아래 스크립트가 만든 파일이며 직접 고치지 않습니다.
+
+```powershell
+# 레시피 시드를 다시 만들 때만 (루트에서, .env에 MAFRA_API_KEY 필요)
+powershell -ExecutionPolicy Bypass -File scripts/generate-recipe-seed.ps1
+```
 DB 연결 성공은 시작 로그의 HikariPool 연결 및 EntityManagerFactory 초기화로 확인합니다.
 
 다른 터미널 또는 Postman에서:
@@ -250,7 +257,8 @@ npx.cmd expo export --platform all
 .\gradlew.bat clean build
 ```
 
-H2 테스트는 컨텍스트 로딩, 서버 상태 API 응답, Flyway 테이블 생성을 검사합니다. 실제 MySQL 검증을 대신하지 않습니다.
+H2 테스트는 컨텍스트 로딩, 서버 상태 API, Flyway 마이그레이션과 시드 데이터, 재료 등록부터 추천까지의 API 흐름을 검사합니다.
+실제 MySQL 검증을 대신하지 않습니다.
 이번 PC에서 수행한 결과와 미완료 항목은 `docs/verification.md`를 확인하세요.
 
 ## 자주 발생하는 오류

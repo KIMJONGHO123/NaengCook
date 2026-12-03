@@ -25,6 +25,7 @@ class SchemaMigrationTests {
 
 		assertThat(tables).contains(
 			"users",
+			"ingredient_categories",
 			"ingredients",
 			"ingredient_aliases",
 			"user_ingredients",
