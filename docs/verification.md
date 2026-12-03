@@ -1,5 +1,15 @@
 # 초기 개발 환경 검증 기록
 
+## 2026-12-03: 사진 AI 재료 인식 API (OpenAI)
+
+`feature/ai-ingredient-recognition`에서 `POST /api/ingredients/recognize`를 추가했다. 장본 물건 사진이나 영수증을 OpenAI Responses API(`POST /v1/responses`)로 보내 재료 후보를 받고, 기준 재료의 이름·별칭과 맞춰 `matched`를 표시한다. 저장은 하지 않는다.
+
+- H2(`MODE=MySQL`): `gradlew.bat clean build` 성공, 테스트 21개 통과(실패 0). 새 `RecognitionTests` 7개는 서비스를 가짜 `VisionClient`로, `OpenAiVisionClient`를 로컬 가짜 HTTP 서버로 검사한다.
+  - 이름·별칭 매칭, 기준 재료에 없는 이름의 `matched=false`, 아무것도 저장하지 않음, 잘못된 `type`·빈 파일·이미지가 아닌 내용(Content-Type을 속여도 거절)·파일 누락 → 400.
+  - 클라이언트 요청 형식(`Authorization: Bearer`, `input_text`/`input_image` data URL, `text.format` json_schema strict, `store:false`), 응답 해석, 키·모델 없음 → 503, 거절 → 422, 미완성·잘못된 JSON·401·500 → 502, 오류 메시지에 키가 새지 않음.
+- **실제 OpenAI 호출은 검증하지 않았다.** API 키와 모델이 없었고, 요청 형식은 OpenAI 공식 문서(이미지 입력, 구조화 출력)를 읽고 맞췄다. 실제 호출 성공 여부, 모델 ID의 유효성, 한국어 영수증 인식 정확도는 키를 넣어 확인해야 한다. 공식 문서에 "한국어 같은 비라틴 문자 이미지는 성능이 최적이 아닐 수 있다"고 적혀 있다.
+- 키가 없을 때는 이 API만 503이고 서버의 나머지 기능은 정상이다.
+
 ## 2026-12-03: 추천에서 유통기한 지난 재료 제외
 
 추천 품질 점검(H2 시드, 시나리오 6개)에서 유통기한이 지난 재료가 "임박 재료"로 계산되어 상위에 추천되는 것을 확인했다. `feature/exclude-expired-recommendation`에서 `management_date`가 오늘 이전인 재료를 보유로 치지 않도록 고쳤다.

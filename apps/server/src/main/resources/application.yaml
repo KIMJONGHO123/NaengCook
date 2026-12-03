@@ -3,6 +3,10 @@ spring:
     name: fridgerecipe
   profiles:
     default: local
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
   jpa:
     open-in-view: false
     hibernate:
@@ -10,3 +14,9 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
   address: ${SERVER_ADDRESS:0.0.0.0}
+openai:
+  # AI 재료 인식용. 키와 모델이 비어 있으면 해당 API만 503을 반환한다. 서버 전용이며 모바일 앱에 넣지 않는다.
+  api-key: ${OPENAI_API_KEY:}
+  model: ${OPENAI_MODEL:}
+  base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+  timeout-seconds: 60

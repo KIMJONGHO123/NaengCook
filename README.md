@@ -3,7 +3,7 @@
 캡스톤 디자인 1 프로젝트 공간입니다. 4인 팀이 개발하는 AI 기반 냉장고 식재료 관리 및
 레시피 추천 모바일 앱입니다. 식재료 등록, 소비기한 관리와 임박 재료 우선 추천을 목표로 합니다.
 현재 구현은 **개발 환경, Flyway DB 스키마와 레시피 시드 데이터, 재료 CRUD·자동완성·레시피·추천 API**입니다.
-API는 `docs/api-spec.md`를 따릅니다. 인증, 사진 AI 인식, 알림, 모바일 화면 연동은 아직 구현하지 않았습니다.
+API는 `docs/api-spec.md`를 따릅니다. 인증, 알림, 모바일 화면 연동은 아직 구현하지 않았습니다. 사진 AI 재료 인식 API는 구현했으나 실제 OpenAI 호출은 아직 검증하지 않았습니다.
 
 ## 기술 스택 및 고정 버전
 
@@ -118,8 +118,11 @@ Copy-Item apps/mobile/.env.example apps/mobile/.env
 | SERVER_ADDRESS | 선택 사항, 기본 0.0.0.0 (LAN 접근 가능) |
 | EXPO_PUBLIC_API_URL | 모바일 `.env`의 공개 API 주소 |
 | MAFRA_API_KEY | 선택 사항. 레시피 시드를 다시 만들 때만 필요한 농식품공공데이터포털 인증키 |
+| OPENAI_API_KEY / OPENAI_MODEL | 선택 사항. 사진 AI 재료 인식(`POST /api/ingredients/recognize`)용. 둘 다 없으면 해당 API만 503이고 나머지는 정상. 모델은 이미지 입력을 지원하는 모델 ID를 OpenAI 계정에서 확인해 넣는다 |
 
 `EXPO_PUBLIC_*` 값은 앱에 포함되므로 AI API 키, 비밀번호, 토큰을 절대 넣지 않습니다.
+OpenAI 키는 서버(루트 `.env`)에만 두며, 앱은 서버 API만 호출합니다. 사진 인식은 올린 이미지를 OpenAI로 전송하므로
+영수증 같은 개인정보가 담긴 사진은 사용자에게 안내한 뒤에만 보냅니다. 서버는 이미지를 저장하지 않습니다.
 운영 환경은 `SPRING_PROFILES_ACTIVE=prod`와 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를
 외부 환경변수로 제공합니다. prod는 로컬 `.env`를 읽지 않습니다.
 
