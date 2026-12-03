@@ -67,12 +67,12 @@ public class OpenAiVisionClient implements VisionClient {
 
 		String response;
 		try {
-			response = http.post().uri("/v1/responses")
+			response = VisionSupport.withRetry(() -> http.post().uri("/v1/responses")
 				.header("Authorization", "Bearer " + apiKey)
 				.contentType(MediaType.APPLICATION_JSON)
 				.body(body)
 				.retrieve()
-				.body(String.class);
+				.body(String.class));
 		} catch (RestClientException e) {
 			throw VisionSupport.upstreamFailure(e);
 		}

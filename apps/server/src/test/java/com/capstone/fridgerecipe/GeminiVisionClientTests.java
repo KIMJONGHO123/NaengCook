@@ -6,6 +6,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ class GeminiVisionClientTests {
 		AtomicReference<String> body = new AtomicReference<>();
 		// 단위에 숫자가 섞인 값("500g")은 버리고, "구"는 "개"로 맞추고, 0 이하 수량은 버린다. thought 조각은 무시한다.
 		String items = "{\"items\":["
-			+ "{\"name\":\"돼지고기\",\"raw_text\":\"삼겹살 500g\",\"quantity\":1,\"unit\":\"500g\"},"
+			+ "{\"name\":\"삼겹살\",\"raw_text\":\"삼겹살 500g\",\"quantity\":1,\"unit\":\"500g\",\"suggestion\":\"돼지고기\"},"
 			+ "{\"name\":\"계란\",\"raw_text\":\"특란 30구\",\"quantity\":30,\"unit\":\"구\"},"
 			+ "{\"name\":\"두부\",\"raw_text\":\"두부\",\"quantity\":0,\"unit\":\"모\"},"
 			+ "{\"name\":\"대파\",\"raw_text\":\"대파 1단\",\"quantity\":1,\"unit\":\"단\"}]}";
@@ -53,7 +54,9 @@ class GeminiVisionClientTests {
 				"http://localhost:" + server.getAddress().getPort(), 5);
 			List<RawItem> got = client.extract(PNG, "image/png", ImageKind.RECEIPT, List.of("돼지고기", "계란"));
 
-			assertThat(got).extracting(RawItem::name).containsExactly("돼지고기", "계란", "두부", "대파");
+			assertThat(got).extracting(RawItem::name).containsExactly("삼겹살", "계란", "두부", "대파");
+			assertThat(got.get(0).suggestion()).isEqualTo("돼지고기");
+			assertThat(got.get(1).suggestion()).isNull();
 			assertThat(got.get(0).unit()).isNull();
 			assertThat(got.get(1).unit()).isEqualTo("개");
 			assertThat(got.get(1).quantity()).isEqualByComparingTo("30");
@@ -88,6 +91,52 @@ class GeminiVisionClientTests {
 		assertThat(statusFor(429, "{}")).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
 		assertThat(statusFor(401, "{\"error\":\"bad key\"}")).isEqualTo(HttpStatus.BAD_GATEWAY);
 		assertThat(statusFor(500, "{}")).isEqualTo(HttpStatus.BAD_GATEWAY);
+	}
+
+	@Test
+	void retriesOnceWhenBusyThenSucceeds() throws Exception {
+		AtomicInteger calls = new AtomicInteger();
+		String ok = candidate("STOP", "{\"items\":[{\"name\":\"두부\",\"raw_text\":\"두부\",\"quantity\":1,\"unit\":\"모\",\"suggestion\":null}]}");
+		HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+		server.createContext("/", ex -> {
+			ex.getRequestBody().readAllBytes();
+			boolean first = calls.incrementAndGet() == 1;
+			byte[] out = (first ? "{\"error\":{\"status\":\"UNAVAILABLE\"}}" : ok).getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(first ? 503 : 200, out.length);
+			ex.getResponseBody().write(out);
+			ex.close();
+		});
+		server.start();
+		try {
+			var client = new GeminiVisionClient(json, "k", "m", "http://localhost:" + server.getAddress().getPort(), 5);
+			assertThat(client.extract(PNG, "image/png", ImageKind.RECEIPT, List.of())).extracting(RawItem::name).containsExactly("두부");
+			assertThat(calls.get()).as("한 번 실패 후 한 번 재시도").isEqualTo(2);
+		} finally {
+			server.stop(0);
+		}
+	}
+
+	@Test
+	void doesNotRetryOtherErrors() throws Exception {
+		AtomicInteger calls = new AtomicInteger();
+		HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+		server.createContext("/", ex -> {
+			ex.getRequestBody().readAllBytes();
+			calls.incrementAndGet();
+			byte[] out = "{}".getBytes(StandardCharsets.UTF_8);
+			ex.sendResponseHeaders(401, out.length);
+			ex.getResponseBody().write(out);
+			ex.close();
+		});
+		server.start();
+		try {
+			var client = new GeminiVisionClient(json, "k", "m", "http://localhost:" + server.getAddress().getPort(), 5);
+			assertThat(statusOf(client)).isEqualTo(HttpStatus.BAD_GATEWAY);
+			assertThat(calls.get()).isEqualTo(1);
+		} finally {
+			server.stop(0);
+		}
 	}
 
 	private String candidate(String finishReason, String text) throws Exception {

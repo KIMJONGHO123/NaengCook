@@ -69,13 +69,17 @@ class RecognitionTests {
 	@Test
 	void matchesRecognizedNamesToMasterIngredientsAndAliases() throws Exception {
 		when(vision.extract(any(), eq("image/jpeg"), eq(ImageKind.RECEIPT), any())).thenReturn(List.of(
-			new RawItem("돼지고기", "국내산 삼겹살 500g", new BigDecimal("500"), "g"),
-			new RawItem("달걀", "특란 30구", new BigDecimal("30"), null),
-			new RawItem("트러플오일", "트러플오일 100ml", null, null)));
+			new RawItem("돼지고기", "국내산 삼겹살 500g", new BigDecimal("500"), "g", null),
+			new RawItem("달걀", "특란 30구", new BigDecimal("30"), null, null),
+			new RawItem("삼겹살", "삼겹살 500g", new BigDecimal("500"), "g", "돼지고기"),
+			new RawItem("플레인 요구르트", "플레인 요거트 400g", new BigDecimal("400"), "g", null),
+			new RawItem("두유", "검정콩 두유 950ml", new BigDecimal("950"), "ml", "우유"),
+			new RawItem("오리고기", "오리고기 600g", new BigDecimal("600"), "g", null),
+			new RawItem("트러플오일", "트러플오일 100ml", null, null, "없는기준재료")));
 
 		recognize(JPEG, "receipt.jpg", "receipt")
 			.andExpect(status().isOk())
-			.andExpect(jsonPath("$.items.length()").value(3))
+			.andExpect(jsonPath("$.items.length()").value(7))
 			// 기준 재료 이름과 일치: 카테고리와 기본 보관일이 채워진다.
 			.andExpect(jsonPath("$.items[0].name").value("돼지고기"))
 			.andExpect(jsonPath("$.items[0].matched").value(true))
@@ -86,11 +90,26 @@ class RecognitionTests {
 			.andExpect(jsonPath("$.items[1].name").value("계란"))
 			.andExpect(jsonPath("$.items[1].matched").value(true))
 			.andExpect(jsonPath("$.items[1].unit").value("개"))
-			// 기준 재료에 없으면 matched=false: 앱이 "직접 추가" 확인을 받아야 한다.
-			.andExpect(jsonPath("$.items[2].name").value("트러플오일"))
-			.andExpect(jsonPath("$.items[2].matched").value(false))
-			.andExpect(jsonPath("$.items[2].category").doesNotExist())
-			.andExpect(jsonPath("$.items[2].defaultDays").doesNotExist());
+			// V4에서 추가한 별칭: 삼겹살 → 돼지고기는 자동 매칭된다.
+			.andExpect(jsonPath("$.items[2].name").value("돼지고기"))
+			.andExpect(jsonPath("$.items[2].matched").value(true))
+			// 공백 차이는 무시한다: "플레인 요구르트" → "플레인요구르트"
+			.andExpect(jsonPath("$.items[3].name").value("플레인요구르트"))
+			.andExpect(jsonPath("$.items[3].matched").value(true))
+			// 이름이 다르면 AI가 같은 재료라고 제안해도 자동 매칭하지 않는다: 두유는 우유가 아니다.
+			.andExpect(jsonPath("$.items[4].name").value("두유"))
+			.andExpect(jsonPath("$.items[4].matched").value(false))
+			.andExpect(jsonPath("$.items[4].suggestion").value("우유"))
+			.andExpect(jsonPath("$.items[4].category").doesNotExist())
+			.andExpect(jsonPath("$.items[4].defaultDays").doesNotExist())
+			// 제안이 없으면 matched=false, suggestion 없음: 앱이 "직접 추가" 확인을 받아야 한다.
+			.andExpect(jsonPath("$.items[5].name").value("오리고기"))
+			.andExpect(jsonPath("$.items[5].matched").value(false))
+			.andExpect(jsonPath("$.items[5].suggestion").doesNotExist())
+			// 기준 재료에 없는 이름을 AI가 제안하면(지어낸 이름) 버린다.
+			.andExpect(jsonPath("$.items[6].name").value("트러플오일"))
+			.andExpect(jsonPath("$.items[6].matched").value(false))
+			.andExpect(jsonPath("$.items[6].suggestion").doesNotExist());
 	}
 
 	@Test
@@ -98,7 +117,7 @@ class RecognitionTests {
 		jdbc.update("DELETE FROM user_ingredients");
 		int masterBefore = jdbc.queryForObject("SELECT COUNT(*) FROM ingredients", Integer.class);
 		when(vision.extract(any(), any(), any(), any())).thenReturn(List.of(
-			new RawItem("돼지고기", "", null, null), new RawItem("없는재료abc", "", null, null)));
+			new RawItem("돼지고기", "", null, null, null), new RawItem("없는재료abc", "", null, null, null)));
 
 		recognize(JPEG, "a.jpg", "groceries").andExpect(status().isOk());
 
