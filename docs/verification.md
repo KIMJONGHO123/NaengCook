@@ -1,5 +1,18 @@
 # 초기 개발 환경 검증 기록
 
+## 2026-12-03: dev 머지 후 재검증 (PR #4)
+
+`dev`(`07b1e6b`, `feature/recipe-recommendation` 머지 후)를 받아 다시 검증했다.
+
+- H2(`MODE=MySQL`): `gradlew.bat clean build` 성공. 테스트 13개 통과(실패 0): `FridgeFlowTests` 10, `FridgeRecipeApplicationTests` 2, `SchemaMigrationTests` 1.
+- 실제 MySQL 8.0.46: `bootRun`(`local` 프로필)으로 기동 성공. `/api/status`는 `UP`.
+  - `flyway_schema_history`: V1, V2, V3 모두 `success=1`. 이미 적용된 상태라 이번 기동에서 새로 적용된 마이그레이션은 없다.
+  - `GET /recipes` 537건, `GET /ingredients`·`GET /recommendations` 응답 확인.
+  - `GET /ingredient-master?query=` 확인: `두부` → 2건, `달걀` → `계란` 포함(별칭 검색), `계` → 8건(최대 10개 이내), 없는 재료 → `[]`(200), `query`가 비었거나 없으면 400. 명세와 일치한다.
+- 재료 등록·수정·삭제(POST/PUT/DELETE)는 이번에 MySQL에서 호출하지 않았다.
+- 로컬 DB의 `user_ingredients`에 행이 8개 있다(`createdAt` 2026-11-23, 유통기한 경과). 2026-11-23 기록의 "비어 있다"와 다르다. 원인은 확인하지 않았다.
+- 미검증: 모바일 화면 연동, compose.yaml의 MySQL 8.4.
+
 ## 2026-11-23: 카테고리·레시피 시드·재료/추천 API
 
 `feature/recipe-recommendation`에서 V2(카테고리 12개, 기본 사용자, 레시피 컬럼), V3(공공데이터 레시피 537개),
