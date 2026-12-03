@@ -20,3 +20,11 @@ openai:
   model: ${OPENAI_MODEL:}
   base-url: ${OPENAI_BASE_URL:https://api.openai.com}
   timeout-seconds: 60
+ai:
+  # 사진 인식에 쓸 AI 제공자: gemini(기본값) 또는 openai
+  provider: ${AI_PROVIDER:gemini}
+gemini:
+  api-key: ${GEMINI_API_KEY:}
+  model: ${GEMINI_MODEL:}
+  base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+  timeout-seconds: 60

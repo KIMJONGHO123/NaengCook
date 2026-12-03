@@ -1,5 +1,19 @@
 # 초기 개발 환경 검증 기록
 
+## 2026-12-03: Gemini 클라이언트 추가와 실제 호출 검증
+
+`feature/gemini-vision-client`에서 `GeminiVisionClient`를 추가하고 제공자를 `AI_PROVIDER`(기본 `gemini`, `openai` 선택 가능)로 고르게 했다. 프롬프트·스키마·결과 해석은 `VisionSupport`로 공용화했다.
+
+- H2(`MODE=MySQL`): `gradlew.bat clean build` 성공, 테스트 24개 통과(실패 0). `GeminiVisionClientTests` 3개는 로컬 가짜 서버로 요청 형식(헤더 키, `inline_data`, `responseMimeType`, `responseJsonSchema`), 응답 해석(thought 조각 무시, 차단·잘림·빈 응답), 단위 정리, 오류 매핑(혼잡 503/429 → 503, 그 밖 → 502), 키가 오류 메시지에 새지 않음을 검사한다.
+- **실제 Gemini 호출 검증(로컬 MySQL, `bootRun`)**: 개인정보가 없는 합성 영수증 이미지(PNG, 품목 9줄)를 `POST /api/ingredients/recognize`(`type=receipt`)로 보냈다.
+  - 요청 형식이 실제 API에서 그대로 통과했다(키는 `x-goog-api-key` 헤더, `inline_data`, `responseJsonSchema`). 응답은 2~3초, HTTP 200.
+  - 종량제봉투와 새우깡은 비식재료로 걸러졌다. 삼겹살→돼지고기, 특란→계란은 올바르게 매칭됐다.
+  - 수량·단위는 프롬프트 보강 뒤 3회 반복에서 같았다(돼지고기 500g, 계란 30개, 두부 600g, 대파 1단, 양파 3개, 우유 1L). 보강 전에는 `unit`에 `500g`처럼 숫자가 섞여 나온 적이 있어 서버가 이를 버리도록 했다.
+  - **한계**: 기준 재료에 없는 `트러플오일`은 3회 중 1회만 `matched=false`였고 나머지는 `올리브오일`, `기름` 등 다른 재료로 잘못 연결됐다. 프롬프트로는 막지 못했다. 앱이 `rawText`(영수증 원문)를 함께 보여 줘 사용자가 확인하게 한다.
+  - 잘못된 `type`과 이미지가 아닌 파일은 400, 인식은 아무것도 저장하지 않아 냉장고 재료 수가 그대로였다(14개).
+- `.env`의 `GEMINI_MODEL=gemini-3.1-flash-lite`는 이 키로 모델 목록에는 보이지만 호출하면 503(`This model is currently experiencing high demand`)이 6회 연속 나와 검증에 쓰지 못했다. 같은 키로 `gemini-3.5-flash-lite`는 정상(200)이라 실제 호출 검증은 환경변수로 그 모델을 덮어써서 했다. `.env`는 바꾸지 않았다. `gemini-2.5-flash`, `gemini-2.5-flash-lite`는 목록에 있으나 호출 시 404였다.
+- 미검증: 실제 영수증 사진(흐림·구김·기울어짐), 장본 물건 사진(`type=groceries`), 한 영수증에 품목이 많은 경우, OpenAI 제공자의 실제 호출.
+
 ## 2026-12-03: 사진 AI 재료 인식 API (OpenAI)
 
 `feature/ai-ingredient-recognition`에서 `POST /api/ingredients/recognize`를 추가했다. 장본 물건 사진이나 영수증을 OpenAI Responses API(`POST /v1/responses`)로 보내 재료 후보를 받고, 기준 재료의 이름·별칭과 맞춰 `matched`를 표시한다. 저장은 하지 않는다.
