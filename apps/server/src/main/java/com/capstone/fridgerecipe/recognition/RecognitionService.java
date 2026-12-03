@@ -58,8 +58,8 @@ public class RecognitionService {
 			throw ApiException.badRequest("JPEG, PNG, WEBP 이미지만 사용할 수 있습니다");
 		}
 
-		Map<String, Master> byName = new HashMap<>();
-		Map<String, Master> byAlias = new HashMap<>();
+		// 이름과 별칭을 공백 없이 정규화한 키로 찾는다. 이름이 별칭보다 우선한다.
+		Map<String, Master> lookup = new HashMap<>();
 		Map<Long, Master> byId = new HashMap<>();
 		List<String> names = new ArrayList<>();
 		jdbc.query("""
@@ -70,29 +70,36 @@ public class RecognitionService {
 			""", rs -> {
 			Master m = new Master(rs.getLong("id"), rs.getString("name"), rs.getString("category"),
 				rs.getString("default_unit"), (Integer) rs.getObject("default_days", Integer.class));
-			byName.put(m.name(), m);
+			lookup.putIfAbsent(normalize(m.name()), m);
 			byId.put(m.id(), m);
 			names.add(m.name());
 		});
 		jdbc.query("SELECT alias, ingredient_id FROM ingredient_aliases", rs -> {
 			Master m = byId.get(rs.getLong("ingredient_id"));
 			if (m != null) {
-				byAlias.putIfAbsent(rs.getString("alias"), m);
+				lookup.putIfAbsent(normalize(rs.getString("alias")), m);
 			}
 		});
 
 		List<RecognizedItem> result = new ArrayList<>();
 		for (RawItem raw : vision.extract(bytes, mime, kind, names)) {
-			Master m = byName.get(raw.name());
-			if (m == null) {
-				m = byAlias.get(raw.name());
+			// 자동 매칭은 AI가 읽은 이름이 기준 재료의 이름·별칭과 정확히 같을 때만 한다.
+			Master m = lookup.get(normalize(raw.name()));
+			if (m != null) {
+				result.add(new RecognizedItem(m.name(), true, raw.rawText(), raw.quantity(),
+					raw.unit() != null ? raw.unit() : m.defaultUnit(), m.category(), m.defaultDays(), null));
+				continue;
 			}
-			result.add(m == null
-				? new RecognizedItem(raw.name(), false, raw.rawText(), raw.quantity(), raw.unit(), null, null)
-				: new RecognizedItem(m.name(), true, raw.rawText(), raw.quantity(),
-					raw.unit() != null ? raw.unit() : m.defaultUnit(), m.category(), m.defaultDays()));
+			// 그 밖에는 매칭하지 않는다. AI가 같은 재료로 본 후보는 기준 재료에 실제로 있을 때만 제안으로 돌려준다.
+			Master suggested = raw.suggestion() == null ? null : lookup.get(normalize(raw.suggestion()));
+			result.add(new RecognizedItem(raw.name(), false, raw.rawText(), raw.quantity(), raw.unit(), null, null,
+				suggested == null ? null : suggested.name()));
 		}
 		return result;
+	}
+
+	private static String normalize(String s) {
+		return s == null ? "" : s.replaceAll("\\s+", "");
 	}
 
 	/** 파일 내용으로 형식을 판단한다. 클라이언트가 보낸 Content-Type은 믿지 않는다. */
@@ -112,10 +119,11 @@ public class RecognitionService {
 
 	/**
 	 * 인식 후보 하나. matched=true이면 name은 기준 재료 이름이고 category·defaultDays를 채운다.
-	 * matched=false이면 name은 AI가 읽은 이름이라 앱이 "직접 추가" 확인을 받아야 한다.
+	 * matched=false이면 name은 AI가 읽은 이름이다. suggestion이 있으면 앱이 "혹시 이 재료인가요?"로 보여 주고,
+	 * 사용자가 고르면 그 이름으로, 아니면 "직접 추가" 확인을 받아 등록한다.
 	 */
 	public record RecognizedItem(String name, boolean matched, String rawText, BigDecimal quantity, String unit,
-		String category, Integer defaultDays) {
+		String category, Integer defaultDays, String suggestion) {
 	}
 
 	private record Master(long id, String name, String category, String defaultUnit, Integer defaultDays) {

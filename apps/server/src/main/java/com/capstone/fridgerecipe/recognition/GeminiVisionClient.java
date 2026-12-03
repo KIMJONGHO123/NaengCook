@@ -64,12 +64,12 @@ public class GeminiVisionClient implements VisionClient {
 		String response;
 		try {
 			// 키는 URL이 아니라 헤더로 보낸다(URL은 로그와 예외 메시지에 남기 쉽다).
-			response = http.post().uri("/v1beta/models/{model}:generateContent", model)
+			response = VisionSupport.withRetry(() -> http.post().uri("/v1beta/models/{model}:generateContent", model)
 				.header("x-goog-api-key", apiKey)
 				.contentType(MediaType.APPLICATION_JSON)
 				.body(body)
 				.retrieve()
-				.body(String.class);
+				.body(String.class));
 		} catch (RestClientException e) {
 			throw VisionSupport.upstreamFailure(e);
 		}

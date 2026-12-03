@@ -14,8 +14,8 @@ public interface VisionClient {
 	 */
 	List<RawItem> extract(byte[] image, String mimeType, ImageKind kind, List<String> knownNames);
 
-	/** AI가 읽은 항목 하나. quantity와 unit은 이미지에서 알 수 없으면 null이다. */
-	record RawItem(String name, String rawText, BigDecimal quantity, String unit) {
+	/** AI가 읽은 항목 하나. name은 읽은 일반 이름이고, suggestion은 기준 재료 중 같은 재료로 보이는 이름이다. 모르면 quantity, unit, suggestion은 null이다. */
+	record RawItem(String name, String rawText, BigDecimal quantity, String unit, String suggestion) {
 	}
 
 	enum ImageKind {
