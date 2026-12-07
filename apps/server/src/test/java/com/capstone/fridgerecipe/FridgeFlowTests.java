@@ -20,26 +20,18 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 /** 앱이 하는 순서대로 호출한다: 재료 검색 -> 재료 추가(날짜 자동) -> 목록 -> 추천 -> 수정 -> 삭제. */
 @SpringBootTest
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
-class FridgeFlowTests {
-
-	@Autowired
-	MockMvc mvc;
+class FridgeFlowTests extends AccountTestSupport {
 
 	@Autowired
 	JdbcTemplate jdbc;
-
-	@Autowired
-	ObjectMapper json;
 
 	final LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
 
@@ -52,7 +44,7 @@ class FridgeFlowTests {
 	void seedDataIsLoaded() {
 		assertThat(count("recipes")).isEqualTo(537);
 		assertThat(count("ingredient_categories")).isEqualTo(12);
-		assertThat(count("users")).isEqualTo(1);
+		assertThat(count("users")).isEqualTo(2);
 		assertThat(jdbc.queryForObject("SELECT category FROM ingredients WHERE name = '돼지고기'", String.class))
 			.isEqualTo("육류");
 	}
@@ -105,7 +97,7 @@ class FridgeFlowTests {
 		add(Map.of("name", "숙주", "quantity", 1, "unit", "봉지", "expirationDate", today.plusDays(4).toString()));
 		add(Map.of("name", "쌀", "quantity", 1, "unit", "kg", "expirationDate", today.plusDays(60).toString()));
 
-		JsonNode list = json.readTree(mvc.perform(get("/api/recommendations").param("limit", "100"))
+		JsonNode list = json.readTree(mvc.perform(get("/api/recommendations").header("Authorization", authorization).param("limit", "100"))
 			.andExpect(status().isOk())
 			.andReturn().getResponse().getContentAsString());
 		assertThat(list.size()).isPositive();
@@ -144,7 +136,7 @@ class FridgeFlowTests {
 		add(Map.of("name", "두부", "quantity", 1, "unit", "모", "expirationDate", today.minusDays(1).toString()));
 		add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g", "expirationDate", today.toString()));
 
-		JsonNode list = json.readTree(mvc.perform(get("/api/recommendations").param("limit", "100"))
+		JsonNode list = json.readTree(mvc.perform(get("/api/recommendations").header("Authorization", authorization).param("limit", "100"))
 			.andExpect(status().isOk())
 			.andReturn().getResponse().getContentAsString());
 		assertThat(list.size()).isPositive();
@@ -156,7 +148,7 @@ class FridgeFlowTests {
 
 		// 같은 재료를 지난 것과 안 지난 것 두 건 가지면 안 지난 건으로 판단한다.
 		add(Map.of("name", "두부", "quantity", 1, "unit", "모", "expirationDate", today.plusDays(20).toString()));
-		JsonNode withFresh = json.readTree(mvc.perform(get("/api/recommendations").param("limit", "100"))
+		JsonNode withFresh = json.readTree(mvc.perform(get("/api/recommendations").header("Authorization", authorization).param("limit", "100"))
 			.andReturn().getResponse().getContentAsString());
 		boolean tofuOwned = false;
 		for (JsonNode r : withFresh) {
@@ -168,12 +160,12 @@ class FridgeFlowTests {
 		// 전부 지났으면 추천이 없다.
 		jdbc.update("DELETE FROM user_ingredients");
 		add(Map.of("name", "계란", "quantity", 1, "unit", "개", "expirationDate", today.minusDays(3).toString()));
-		mvc.perform(get("/api/recommendations")).andExpect(jsonPath("$.length()").value(0));
+		mvc.perform(get("/api/recommendations").header("Authorization", authorization)).andExpect(jsonPath("$.length()").value(0));
 	}
 
 	@Test
 	void emptyFridgeHasNoRecommendations() throws Exception {
-		mvc.perform(get("/api/recommendations"))
+		mvc.perform(get("/api/recommendations").header("Authorization", authorization))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.length()").value(0));
 	}
@@ -194,15 +186,15 @@ class FridgeFlowTests {
 			"expirationDate", today.plusDays(1).toString()))
 			.andExpect(jsonPath("$.daysLeft").value(1));
 
-		mvc.perform(delete("/api/ingredients/" + id)).andExpect(status().isNoContent());
-		mvc.perform(delete("/api/ingredients/" + id)).andExpect(status().isNotFound());
+		mvc.perform(delete("/api/ingredients/" + id).header("Authorization", authorization)).andExpect(status().isNoContent());
+		mvc.perform(delete("/api/ingredients/" + id).header("Authorization", authorization)).andExpect(status().isNotFound());
 	}
 
 	@Test
 	void listSortsByExpiry() throws Exception {
 		add(Map.of("name", "계란", "quantity", 10));
 		add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g"));
-		mvc.perform(get("/api/ingredients"))
+		mvc.perform(get("/api/ingredients").header("Authorization", authorization))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$[0].name").value("돼지고기"))
 			.andExpect(jsonPath("$[1].name").value("계란"));
@@ -215,10 +207,25 @@ class FridgeFlowTests {
 			.andExpect(status().isBadRequest());
 		post("/api/ingredients", Map.of("name", "계란", "quantity", 1, "expirationDate", "2026/11/30"))
 			.andExpect(status().isBadRequest());
-		mvc.perform(get("/api/ingredients").param("sort", "name")).andExpect(status().isBadRequest());
+		mvc.perform(get("/api/ingredients").header("Authorization", authorization).param("sort", "name")).andExpect(status().isBadRequest());
 		mvc.perform(get("/api/ingredient-master").param("query", " ")).andExpect(status().isBadRequest());
-		mvc.perform(delete("/api/ingredients/abc")).andExpect(status().isBadRequest());
+		mvc.perform(delete("/api/ingredients/abc").header("Authorization", authorization)).andExpect(status().isBadRequest());
 		mvc.perform(get("/api/recipes/99999")).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void fullRecipeAvailabilityIncludesMissingOptionalIngredients() throws Exception {
+		for (String name : List.of("계란", "두부", "우유", "양배추", "청양고추")) {
+			add(Map.of("name", name, "quantity", 1, "unit", "개", "expirationDate", today.toString()));
+		}
+		JsonNode results = json.readTree(mvc.perform(get("/api/recommendations").header("Authorization", authorization).param("limit", "100"))
+			.andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+		JsonNode omelet = find(results, 216).required("ingredientAvailability");
+		assertThat(omelet.required("청피망").booleanValue()).isFalse();
+		assertThat(omelet.required("계란").booleanValue()).isTrue();
+		JsonNode tofu = find(results, 353).required("ingredientAvailability");
+		assertThat(tofu.required("풋고추").booleanValue()).isFalse();
+		assertThat(tofu.required("두부").booleanValue()).isTrue();
 	}
 
 	@Test
@@ -233,6 +240,89 @@ class FridgeFlowTests {
 			.andExpect(jsonPath("$.steps.length()").isNumber());
 	}
 
+	@Test
+	void accountsHaveSeparateFridgesAndRevocableSessions() throws Exception {
+		long egg = add(Map.of("name", "계란", "quantity", 1)).required("id").asLong();
+		String other = signup("other");
+		for (String path : List.of("/api/ingredients", "/api/recommendations")) {
+			mvc.perform(get(path)).andExpect(status().isUnauthorized());
+			mvc.perform(get(path).header("Authorization", other))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+		}
+		mvc.perform(delete("/api/ingredients/" + egg).header("Authorization", other)).andExpect(status().isNotFound());
+		mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/ingredients/" + egg)
+			.header("Authorization", other).contentType(MediaType.APPLICATION_JSON)
+			.content(json.writeValueAsString(Map.of("name", "계란", "quantity", 3)))).andExpect(status().isNotFound());
+		post("/api/auth/login", Map.of("id", "testuser", "password", "wrong")).andExpect(status().isUnauthorized());
+		String login = post("/api/auth/login", Map.of("id", "testuser", "password", "test-password"))
+			.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+		String renewed = "Bearer " + json.readTree(login).required("token").asText();
+		mvc.perform(get("/api/ingredients").header("Authorization", renewed)).andExpect(jsonPath("$[0].id").value(egg));
+		post("/api/auth/logout", Map.of()).andExpect(status().isNoContent());
+		mvc.perform(get("/api/ingredients").header("Authorization", authorization)).andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void storageTypeIsSavedReturnedAndKeptOnUpdate() throws Exception {
+		// 보내지 않으면 냉장이다.
+		JsonNode egg = add(Map.of("name", "계란", "quantity", 1));
+		assertThat(egg.get("storageType").asText()).isEqualTo("REFRIGERATED");
+
+		JsonNode pork = add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g", "storageType", "FROZEN"));
+		assertThat(pork.get("storageType").asText()).isEqualTo("FROZEN");
+		JsonNode onion = add(Map.of("name", "양파", "quantity", 2, "storageType", "ROOM_TEMPERATURE"));
+		assertThat(onion.get("storageType").asText()).isEqualTo("ROOM_TEMPERATURE");
+
+		// 목록에서도 저장한 값이 그대로 나온다.
+		JsonNode list = json.readTree(mvc.perform(get("/api/ingredients").header("Authorization", authorization))
+			.andReturn().getResponse().getContentAsString());
+		for (JsonNode item : list) {
+			String expected = switch (item.get("name").asText()) {
+				case "돼지고기" -> "FROZEN";
+				case "양파" -> "ROOM_TEMPERATURE";
+				default -> "REFRIGERATED";
+			};
+			assertThat(item.get("storageType").asText()).as(item.get("name").asText()).isEqualTo(expected);
+		}
+
+		// 수정할 때 보내지 않으면 기존 값을 유지하고, 보내면 바뀐다.
+		long porkId = pork.get("id").asLong();
+		put("/api/ingredients/" + porkId, Map.of("name", "돼지고기", "quantity", 200))
+			.andExpect(status().isOk()).andExpect(jsonPath("$.storageType").value("FROZEN"));
+		put("/api/ingredients/" + porkId, Map.of("name", "돼지고기", "quantity", 200, "storageType", "REFRIGERATED"))
+			.andExpect(status().isOk()).andExpect(jsonPath("$.storageType").value("REFRIGERATED"));
+
+		// 정해진 값 외에는 거절한다.
+		post("/api/ingredients", Map.of("name", "우유", "quantity", 1, "storageType", "냉동"))
+			.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void deletingAccountRemovesOnlyThatUsersDataAndSessions() throws Exception {
+		add(Map.of("name", "계란", "quantity", 1));
+		String other = signup("other");
+		mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/ingredients")
+			.header("Authorization", other).contentType(MediaType.APPLICATION_JSON)
+			.content(json.writeValueAsString(Map.of("name", "우유", "quantity", 1)))).andExpect(status().isCreated());
+		long testUser = jdbc.queryForObject("SELECT id FROM users WHERE login_id = 'testuser'", Long.class);
+
+		mvc.perform(delete("/api/auth/account")).andExpect(status().isUnauthorized());
+		mvc.perform(delete("/api/auth/account").header("Authorization", authorization)).andExpect(status().isNoContent());
+
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id = ?", Integer.class, testUser)).isZero();
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM user_ingredients WHERE user_id = ?", Integer.class, testUser)).isZero();
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_sessions WHERE user_id = ?", Integer.class, testUser)).isZero();
+		mvc.perform(get("/api/ingredients").header("Authorization", authorization)).andExpect(status().isUnauthorized());
+		post("/api/auth/login", Map.of("id", "testuser", "password", "test-password")).andExpect(status().isUnauthorized());
+		mvc.perform(delete("/api/auth/account").header("Authorization", authorization)).andExpect(status().isUnauthorized());
+
+		// 다른 계정과 그 냉장고는 그대로다.
+		mvc.perform(get("/api/ingredients").header("Authorization", other))
+			.andExpect(status().isOk()).andExpect(jsonPath("$[0].name").value("우유"));
+		// 같은 아이디로 다시 가입할 수 있다.
+		signup("testuser");
+	}
+
 	private JsonNode add(Map<String, Object> body) throws Exception {
 		String response = post("/api/ingredients", body)
 			.andExpect(status().isCreated())
@@ -241,12 +331,12 @@ class FridgeFlowTests {
 	}
 
 	private ResultActions post(String url, Map<String, Object> body) throws Exception {
-		return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(url)
+		return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(url).header("Authorization", authorization)
 			.contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
 	}
 
 	private ResultActions put(String url, Map<String, Object> body) throws Exception {
-		return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(url)
+		return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(url).header("Authorization", authorization)
 			.contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
 	}
 

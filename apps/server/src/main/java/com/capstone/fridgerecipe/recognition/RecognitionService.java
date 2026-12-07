@@ -87,13 +87,13 @@ public class RecognitionService {
 			Master m = lookup.get(normalize(raw.name()));
 			if (m != null) {
 				result.add(new RecognizedItem(m.name(), true, raw.rawText(), raw.quantity(),
-					raw.unit() != null ? raw.unit() : m.defaultUnit(), m.category(), m.defaultDays(), null));
+					raw.unit() != null ? raw.unit() : m.defaultUnit(), m.category(), m.defaultDays(), null, raw.unit() == null));
 				continue;
 			}
 			// 그 밖에는 매칭하지 않는다. AI가 같은 재료로 본 후보는 기준 재료에 실제로 있을 때만 제안으로 돌려준다.
 			Master suggested = raw.suggestion() == null ? null : lookup.get(normalize(raw.suggestion()));
 			result.add(new RecognizedItem(raw.name(), false, raw.rawText(), raw.quantity(), raw.unit(), null, null,
-				suggested == null ? null : suggested.name()));
+				suggested == null ? null : suggested.name(), raw.unit() == null));
 		}
 		return result;
 	}
@@ -123,7 +123,7 @@ public class RecognitionService {
 	 * 사용자가 고르면 그 이름으로, 아니면 "직접 추가" 확인을 받아 등록한다.
 	 */
 	public record RecognizedItem(String name, boolean matched, String rawText, BigDecimal quantity, String unit,
-		String category, Integer defaultDays, String suggestion) {
+		String category, Integer defaultDays, String suggestion, boolean unitDefaulted) {
 	}
 
 	private record Master(long id, String name, String category, String defaultUnit, Integer defaultDays) {

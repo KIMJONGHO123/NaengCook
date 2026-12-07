@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -31,25 +32,25 @@ public class IngredientController {
 	}
 
 	@GetMapping("/ingredients")
-	public List<IngredientResponse> list(@RequestParam(defaultValue = "expiry") String sort) {
-		return service.list(sort);
+	public List<IngredientResponse> list(@RequestAttribute("userId") long userId, @RequestParam(defaultValue = "expiry") String sort) {
+		return service.list(userId, sort);
 	}
 
 	@PostMapping("/ingredients")
 	@ResponseStatus(HttpStatus.CREATED)
-	public IngredientResponse create(@Valid @RequestBody IngredientRequest request) {
-		return service.create(request);
+	public IngredientResponse create(@RequestAttribute("userId") long userId, @Valid @RequestBody IngredientRequest request) {
+		return service.create(userId, request);
 	}
 
 	@PutMapping("/ingredients/{id}")
-	public IngredientResponse update(@PathVariable long id, @Valid @RequestBody IngredientRequest request) {
-		return service.update(id, request);
+	public IngredientResponse update(@RequestAttribute("userId") long userId, @PathVariable long id, @Valid @RequestBody IngredientRequest request) {
+		return service.update(userId, id, request);
 	}
 
 	@DeleteMapping("/ingredients/{id}")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
-	public void delete(@PathVariable long id) {
-		service.delete(id);
+	public void delete(@RequestAttribute("userId") long userId, @PathVariable long id) {
+		service.delete(userId, id);
 	}
 
 	@GetMapping("/ingredient-master")

@@ -1,3 +1,6 @@
+import { File as ExpoFile } from 'expo-file-system';
+import type { ImagePickerAsset } from 'expo-image-picker';
+
 export type Storage = '냉장' | '냉동' | '실온';
 
 export type IngredientInput = {
@@ -9,9 +12,22 @@ export type IngredientInput = {
   storage: Storage;
 };
 
-export type Ingredient = IngredientInput & { id: string };
+export type Ingredient = IngredientInput & { id: string; category?: string | null };
+
+type ServerStorage = 'REFRIGERATED' | 'FROZEN' | 'ROOM_TEMPERATURE';
+const STORAGE_TO_SERVER: Record<Storage, ServerStorage> = { 냉장: 'REFRIGERATED', 냉동: 'FROZEN', 실온: 'ROOM_TEMPERATURE' };
+const storageFromServer = (s: string | null | undefined): Storage =>
+  s === 'FROZEN' ? '냉동' : s === 'ROOM_TEMPERATURE' ? '실온' : '냉장';
+
+export type IngredientMaster = {
+  id: number;
+  name: string;
+  defaultUnit: string | null;
+  defaultDays: number | null;
+};
 
 export type Recognition = {
+  unitDefaulted: boolean;
   id: string;
   name: string;
   quantity: number;
@@ -35,7 +51,7 @@ export type RecipeResponse = {
   steps: string[];
   matchPercent: number;
   missingIngredients: string[];
-  urgentIngredientCount: number;
+  expiringIngredients: string[];
   reason?: string;
 };
 
@@ -54,8 +70,6 @@ export const apiConfig = {
 
 export const isApiEnabled = () => Boolean(apiConfig.baseUrl.trim());
 
-// 서버는 MVP에서 인증 없이 사용자 1명(냉장고 1개)만 쓴다. 토큰은 앱 내부 표식일 뿐 서버로 보내지 않는다.
-const LOCAL_TOKEN = 'local';
 const REQUEST_TIMEOUT_MS = 15000;
 const RECOGNIZE_TIMEOUT_MS = 70000;
 const RECOMMENDATION_LIMIT = 10;
@@ -67,12 +81,14 @@ type ServerIngredient = {
   quantity: number;
   unit: string | null;
   category: string | null;
+  storageType?: string | null;
   expirationDate: string;
   daysLeft: number;
   createdAt: string;
 };
 
 type ServerRecognizedItem = {
+  unitDefaulted?: boolean;
   name: string;
   matched: boolean;
   rawText?: string | null;
@@ -86,11 +102,8 @@ type ServerRecognizedItem = {
 type ServerRecommendation = {
   recipe: { id: number; name: string };
   score: number;
-  ownedIngredients: string[];
-  missingIngredients: string[];
+  ingredientAvailability: Record<string, boolean>;
   expiringIngredientsUsed: string[];
-  matchedCount: number;
-  totalCount: number;
 };
 
 type ServerRecipe = {
@@ -102,6 +115,7 @@ type ServerRecipe = {
 };
 
 type RequestOptions = {
+  token?: string;
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   form?: FormData;
@@ -117,6 +131,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? REQUEST_TIMEOUT_MS);
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
+    if (options.token) headers.Authorization = 'Bearer ' + options.token;
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
 
     const response = await fetch(
@@ -173,7 +188,8 @@ const toIngredient = (r: ServerIngredient): Ingredient => ({
   unit: r.unit ?? '',
   bought: r.createdAt,
   expiry: r.expirationDate,
-  storage: '냉장',
+  storage: storageFromServer(r.storageType),
+  category: r.category,
 });
 
 const toServerBody = (i: IngredientInput) => ({
@@ -181,9 +197,11 @@ const toServerBody = (i: IngredientInput) => ({
   quantity: i.quantity,
   unit: i.unit,
   expirationDate: i.expiry,
+  storageType: STORAGE_TO_SERVER[i.storage],
 });
 
 const toRecognition = (r: ServerRecognizedItem, index: number): Recognition => ({
+  unitDefaulted: r.unitDefaulted ?? !r.unit,
   id: 'recognized-' + index,
   name: r.name,
   quantity: r.quantity ?? 1,
@@ -203,9 +221,8 @@ const parseMinutes = (cookingTime: string | null) => {
 };
 
 const toRecipe = (rec: ServerRecommendation, detail: ServerRecipe | null): RecipeResponse => {
-  const names = detail
-    ? [...new Set(detail.ingredients.map(i => i.name))]
-    : [...new Set([...rec.ownedIngredients, ...rec.missingIngredients])];
+  const names = Object.keys(rec.ingredientAvailability);
+  const missingIngredients = names.filter(name => !rec.ingredientAvailability[name]);
   const urgent = rec.expiringIngredientsUsed;
   return {
     id: String(rec.recipe.id),
@@ -213,50 +230,68 @@ const toRecipe = (rec: ServerRecommendation, detail: ServerRecipe | null): Recip
     minutes: parseMinutes(detail?.cookingTime ?? null),
     ingredients: names,
     steps: detail?.steps ?? [],
-    matchPercent: rec.totalCount > 0 ? Math.round((100 * rec.matchedCount) / rec.totalCount) : 0,
-    missingIngredients: rec.missingIngredients,
-    urgentIngredientCount: urgent.length,
+    matchPercent: names.length ? Math.round(100 * (names.length - missingIngredients.length) / names.length) : 0,
+    missingIngredients,
+    expiringIngredients: urgent,
     reason: urgent.length ? '임박 재료 활용: ' + urgent.join(', ') : undefined,
   };
 };
 
 export const fridgeApi = {
-  // 서버에 인증이 없으므로 입력한 아이디로 앱 내부 세션만 만든다.
-  login: async (id: string, _password: string): Promise<Session> => ({ id, name: id, token: LOCAL_TOKEN }),
+  searchIngredients: async (name: string) => {
+    const query = name.trim();
+    const search = (value: string) =>
+      request<IngredientMaster[]>('ingredient-master?query=' + encodeURIComponent(value));
+    const items = await search(query);
+    const compact = query.replace(/\s+/g, '');
+    return items.length || compact === query ? items : search(compact);
+  },
 
-  signup: async (id: string, _password: string, name: string): Promise<Session> => ({ id, name, token: LOCAL_TOKEN }),
+  login: (id: string, password: string) =>
+    request<Session>('auth/login', { method:'POST', body:{id, password} }),
 
-  list: async (_token: string) =>
-    (await request<ServerIngredient[]>('ingredients')).map(toIngredient),
+  signup: (id: string, password: string, name: string) =>
+    request<Session>('auth/signup', { method:'POST', body:{id, password, name} }),
 
-  create: async (ingredient: IngredientInput, _token: string) =>
-    toIngredient(await request<ServerIngredient>('ingredients', { method: 'POST', body: toServerBody(ingredient) })),
+  kakaoNativeLogin: (accessToken: string) =>
+    request<Session>('auth/kakao/native', { method:'POST', body:{accessToken} }),
 
-  update: async (id: string, ingredient: IngredientInput, _token: string) =>
+  deleteAccount: (token: string) =>
+    request<void>('auth/account', { method:'DELETE', token }),
+
+  logout: (token: string) => request<void>('auth/logout', { method:'POST', token }),
+
+  list: async (token: string) =>
+    (await request<ServerIngredient[]>('ingredients', {token})).map(toIngredient),
+
+  create: async (ingredient: IngredientInput, token: string) =>
+    toIngredient(await request<ServerIngredient>('ingredients', { method: 'POST', token, body: toServerBody(ingredient) })),
+
+  update: async (id: string, ingredient: IngredientInput, token: string) =>
     toIngredient(await request<ServerIngredient>('ingredients/' + encodeURIComponent(id), {
-      method: 'PUT', body: toServerBody(ingredient),
+      method: 'PUT', token, body: toServerBody(ingredient),
     })),
 
-  remove: (id: string, _token: string) =>
-    request<void>('ingredients/' + encodeURIComponent(id), { method: 'DELETE' }),
+  remove: (id: string, token: string) =>
+    request<void>('ingredients/' + encodeURIComponent(id), { method: 'DELETE', token }),
 
-  recognize: async (uri: string, mimeType: string, kind: RecognizeKind, _token: string) => {
+  recognize: async (photo: ImagePickerAsset, kind: RecognizeKind, token: string) => {
     const form = new FormData();
-    // React Native는 {uri, name, type} 객체를 파일 파트로 보낸다.
-    form.append('image', { uri, name: 'photo.jpg', type: mimeType } as unknown as Blob);
+    const file = photo.file ?? new ExpoFile(photo.uri);
+    form.append('image', file, file.name);
     form.append('type', kind);
     const result = await request<{ items: ServerRecognizedItem[] }>('ingredients/recognize', {
-      method: 'POST', form, timeoutMs: RECOGNIZE_TIMEOUT_MS,
+      method: 'POST', token, form, timeoutMs: RECOGNIZE_TIMEOUT_MS,
     });
     return result.items.map(toRecognition);
   },
 
   /** 서버에 일괄 등록 API가 없어 한 건씩 등록한다. 실패한 항목의 순서(0부터)를 돌려준다. */
-  registerBatch: async (ingredients: IngredientInput[], _token: string) => {
+  registerBatch: async (ingredients: IngredientInput[], token: string) => {
     const failed: number[] = [];
     for (const [index, ingredient] of ingredients.entries()) {
       try {
-        await request<ServerIngredient>('ingredients', { method: 'POST', body: toServerBody(ingredient) });
+        await request<ServerIngredient>('ingredients', { method: 'POST', token, body: toServerBody(ingredient) });
       } catch {
         failed.push(index);
       }
@@ -265,8 +300,8 @@ export const fridgeApi = {
   },
 
   // 추천 목록에는 단계와 재료가 없어 레시피 상세를 함께 불러온다. 상세 호출이 실패해도 추천은 보여 준다.
-  recommendations: async (_token: string) => {
-    const recs = await request<ServerRecommendation[]>('recommendations?limit=' + RECOMMENDATION_LIMIT);
+  recommendations: async (token: string) => {
+    const recs = await request<ServerRecommendation[]>('recommendations?limit=' + RECOMMENDATION_LIMIT, {token});
     const details = await Promise.allSettled(
       recs.map(r => request<ServerRecipe>('recipes/' + r.recipe.id)),
     );

@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar,
   StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { fridgeApi, isApiEnabled, type IngredientInput, type RecipeResponse, type RecognizeKind } from '../lib/fridgeApi';
+import { ingredientIcon } from '../lib/ingredientIcon';
+import { fridgeApi, isApiEnabled, type IngredientInput, type IngredientMaster, type RecipeResponse, type RecognizeKind } from '../lib/fridgeApi';
+
+const kakaoNativeAppKey = process.env.EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY ?? '';
 
 const C = {
   bg:'#F4F7FB', surface:'#FFFFFF', blue:'#2763DC', dark:'#163E87',
@@ -15,10 +18,11 @@ const C = {
 type Storage = '냉장' | '냉동' | '실온';
 type Tab = 'home' | 'scan' | 'fridge' | 'recipes' | 'my';
 type Account = { id:string; password?:string; name:string; token?:string };
-type Item = { id:string; name:string; quantity:number; unit:string; bought:string; expiry:string; storage:Storage };
+type Item = { id:string; name:string; quantity:number; unit:string; bought:string; expiry:string; storage:Storage; category?:string|null };
 type Recipe = { id:string; name:string; emoji:string; mins:number; ingredients:string[]; steps:string[]; server?:RecipeResponse };
 type Draft = Omit<Item,'quantity'> & { quantity:string };
-type ScanRow = Draft & { selected:boolean; rawText?:string; suggestion?:string; matched?:boolean };
+type ItemDraft = Draft & { shoppingName?:string };
+type ScanRow = Draft & { selected:boolean; rawText?:string; suggestion?:string; matched?:boolean; expiryEdited?:boolean };
 const live = isApiEnabled();
 const recipeArt: Record<string, number> = {
   tomato: require('../assets/fridge/tomato.png'),
@@ -41,8 +45,7 @@ const remaining = (item:Item) => dayNumber(item.expiry)-dayNumber(date());
 const validDate = (s:string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(dayNumber(s)) && new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const expiryText = (item:Item) => remaining(item)<0 ? '기한 '+Math.abs(remaining(item))+'일 지남' : remaining(item)===0 ? '오늘까지' : 'D-'+remaining(item);
 const normalize = (name:string) => name.trim()==='계란' ? '달걀' : name.trim();
-const emojis:Record<string,string> = {'달걀':'🥚','토마토':'🍅','두부':'⬜','대파':'🌿','우유':'🥛','버섯':'🍄','양파':'🧅','치즈':'🧀','감자':'🥔','오이':'🥒','식빵':'🍞','당근':'🥕','밥':'🍚'};
-const icon = (name:string) => emojis[normalize(name)] || '🥬';
+const icon = (item:Item) => ingredientIcon(normalize(item.name), item.category);
 const seed = ():Item[] => [
   {id:'egg',name:'달걀',quantity:6,unit:'개',bought:date(-2),expiry:date(7),storage:'냉장'},
   {id:'tomato',name:'토마토',quantity:3,unit:'개',bought:date(-3),expiry:date(2),storage:'냉장'},
@@ -61,7 +64,8 @@ const RECIPES:Recipe[] = [
 const fresh = (item:Item) => remaining(item)>=0 && item.quantity>0;
 const missing = (r:Recipe,items:Item[]) => r.server?.missingIngredients ?? r.ingredients.filter(n=>!items.some(i=>normalize(i.name)===n && fresh(i)));
 const match = (r:Recipe,items:Item[]) => r.server?.matchPercent ?? Math.round(100*(r.ingredients.length-missing(r,items).length)/r.ingredients.length);
-const urgentCount = (r:Recipe,items:Item[]) => r.server?.urgentIngredientCount ?? r.ingredients.filter(n=>items.some(i=>normalize(i.name)===n && fresh(i) && remaining(i)<=3)).length;
+const expiringIngredients = (r:Recipe,items:Item[]) => r.server?.expiringIngredients ?? r.ingredients.filter(n=>items.some(i=>normalize(i.name)===normalize(n) && fresh(i) && remaining(i)<=3));
+const urgentCount = (r:Recipe,items:Item[]) => expiringIngredients(r,items).length;
 const guide = (name:string,storage:Storage) => normalize(name)==='달걀' ? '냉장 보관하고 제품에 표시된 소비기한을 확인하세요.' : ['두부','우유'].includes(name) ? '제품 표시의 보관 조건을 따르고 개봉 후에는 상태를 확인하세요.' : storage==='냉동' ? '밀폐해 냉동하고 해동한 식재료의 재냉동은 피하세요.' : '밀폐 용기에 담고 식품별 표시 보관 조건과 소비기한을 확인하세요.';
 function Button({title,onPress,secondary=false,danger=false,disabled=false}:{title:string;onPress:()=>void;secondary?:boolean;danger?:boolean;disabled?:boolean}){
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({pressed})=>[s.button,secondary&&s.secondary,danger&&s.danger,disabled&&{opacity:.45},pressed&&{opacity:.75}]}><Text style={[s.buttonText,secondary&&{color:C.dark},danger&&{color:C.red}]}>{title}</Text></Pressable>;
@@ -72,20 +76,68 @@ function Field({label,value,onChange,placeholder,secure=false,numeric=false}:{la
 function Chip({title,selected,onPress}:{title:string;selected:boolean;onPress:()=>void}){
   return <Pressable accessibilityRole="button" accessibilityState={{selected}} onPress={onPress} style={[s.chip,selected&&s.chipOn]}><Text style={[s.note,selected&&{color:C.blue,fontWeight:'700'}]}>{title}</Text></Pressable>;
 }
+
+function ScanIngredientPicker({row, onChange}: {row: ScanRow; onChange: (patch: Partial<ScanRow>) => void}) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState<{query:string; items:IngredientMaster[]; error?:string} | null>(null);
+  useEffect(() => {
+    if (!live || !query.trim()) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const items = await fridgeApi.searchIngredients(query);
+        if (active) setResult({query, items});
+      } catch {
+        if (active) setResult({query, items:[], error:'기준 재료를 불러오지 못했습니다. 직접 입력할 수 있습니다.'});
+      }
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query]);
+
+  function editName(name: string) {
+    setQuery(name);
+    onChange({
+      name, suggestion:undefined, matched:undefined,
+      ...(!row.expiryEdited && live ? {expiry:''} : {}),
+    });
+  }
+  function choose(item: IngredientMaster) {
+    setQuery('');
+    const unit = item.defaultUnit ?? '';
+    onChange({
+      name:item.name, matched:true, suggestion:undefined, unit,
+      quantity:unit && unit === row.unit.trim() ? row.quantity : '',
+      ...(!row.expiryEdited ? {expiry:item.defaultDays == null ? '' : date(item.defaultDays)} : {}),
+    });
+  }
+  return <>
+    <Field label="재료명" value={row.name} onChange={editName}/>
+    {!!row.suggestion && row.suggestion !== row.name &&
+      <Pressable onPress={() => setQuery(row.suggestion!)}><Text style={s.link}>혹시 “{row.suggestion}”인가요? 기준 재료 보기</Text></Pressable>}
+    {!!query.trim() && result?.query === query && <>
+      {result.items.map(item => <Pressable key={item.id} accessibilityRole="button" onPress={() => choose(item)} style={s.chip}>
+        <Text style={s.link}>{item.name} 선택</Text>
+      </Pressable>)}
+      {!result.items.length && <Text style={s.tiny}>{result.error || '검색 결과가 없습니다. 직접 입력한 이름으로 등록할 수 있습니다.'}</Text>}
+    </>}
+  </>;
+}
 function Heading({title,action,onPress}:{title:string;action?:string;onPress?:()=>void}){
   return <View style={s.row}><Text style={s.section}>{title}</Text>{action&&onPress?<Pressable onPress={onPress}><Text style={s.link}>{action} ›</Text></Pressable>:null}</View>;
 }
 function ItemCard({item,onPress}:{item:Item;onPress:()=>void}){
-  return <Pressable onPress={onPress} style={s.itemCard}><Text style={s.food}>{icon(item.name)}</Text><Text style={s.section}>{item.name}</Text><Text style={s.note}>{item.quantity}{item.unit} · {item.storage}</Text><Text style={[s.expiry,remaining(item)<=3&&{color:C.red}]}>{expiryText(item)}</Text></Pressable>;
+  return <Pressable onPress={onPress} style={s.itemCard}><Text style={s.food}>{icon(item)}</Text><Text style={s.section}>{item.name}</Text><Text style={s.note}>{item.quantity}{item.unit} · {item.storage}</Text><Text style={[s.expiry,remaining(item)<=3&&{color:C.red}]}>{expiryText(item)}</Text></Pressable>;
 }
 export default function App(){
+  const kakaoSdkInitialized=useRef(false);
+  const nextDemoItemId=useRef(1);
   const [accounts,setAccounts]=useState<Account[]>([DEMO]);
   const [session,setSession]=useState<Account|null>(null);
   const [inventories,setInventories]=useState<Record<string,Item[]>>(()=>({demo:seed()}));
   const [auth,setAuth]=useState<'login'|'signup'>('login');
   const [authVisible,setAuthVisible]=useState(true);
-  const [kakaoPending,setKakaoPending]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [kakaoBusy,setKakaoBusy]=useState(false);
   const [remoteRecipes,setRemoteRecipes]=useState<Recipe[]>([]);
   const [scanRows,setScanRows]=useState<ScanRow[]>([]);
   const [photo,setPhoto]=useState<ImagePicker.ImagePickerAsset|null>(null);
@@ -97,16 +149,18 @@ export default function App(){
   const [showPassword,setShowPassword]=useState(false); const [error,setError]=useState('');
   const [tab,setTab]=useState<Tab>('home'); const [query,setQuery]=useState('');
   const [filter,setFilter]=useState<'전체'|'임박'|Storage>('전체');
-  const [draft,setDraft]=useState<Draft|null>(null); const [recipe,setRecipe]=useState<Recipe|null>(null);
+  const [draft,setDraft]=useState<ItemDraft|null>(null); const [recipe,setRecipe]=useState<Recipe|null>(null);
   const [possibleOnly,setPossibleOnly]=useState(false); const [notice,setNotice]=useState(true);
+  const [withdrawCheck,setWithdrawCheck]=useState(false);
   const [message,setMessage]=useState('');
   const items=useMemo(()=>session?(inventories[session.id]||[]):[],[session,inventories]);
   const sorted=useMemo(()=>[...items].sort((a,b)=>remaining(a)-remaining(b)),[items]);
   const urgent=sorted.filter(i=>remaining(i)>=0 && remaining(i)<=3), expired=sorted.filter(i=>remaining(i)<0);
   const ranked=live && session ? remoteRecipes : !session ? RECIPES : [...RECIPES].sort((a,b)=>match(b,items)-match(a,items)||urgentCount(b,items)-urgentCount(a,items)||a.mins-b.mins);
   const possible=session?ranked.filter(r=>missing(r,items).length===0):ranked;
+  const featuredExpiring = session && ranked[0] ? expiringIngredients(ranked[0], items) : [];
   const updateItems=(next:Item[])=>{if(session)setInventories(prev=>({...prev,[session.id]:next}));};
-  const go=(next:Tab)=>{if(busy)return;setDeleteCheck(false);setResetCheck(false);setTab(next);setDraft(null);setRecipe(null);setMessage('');};
+  const go=(next:Tab)=>{if(busy)return;setDeleteCheck(false);setWithdrawCheck(false);setResetCheck(false);setTab(next);setDraft(null);setRecipe(null);setMessage('');};
   const refreshRemote=async (account:Account)=>{
     if(!account.token) throw new Error('로그인 세션을 확인하세요.');
     const [list, recommendations]=await Promise.all([
@@ -119,13 +173,13 @@ export default function App(){
     })));
   };
   const enter=(account:Account)=>{
-    setSession(account);setAuthVisible(false);setKakaoPending(false);setTab(pendingTab);
+    setSession(account);setAuthVisible(false);setTab(pendingTab);
     setPendingTab('home');setError('');setPassword('');setConfirm('');setQuery('');
     setFilter('전체');setPossibleOnly(false);setDraft(null);setRecipe(null);setMessage('');
   };
   const openAuth=(mode:'login'|'signup',next:Tab='home')=>{
     if(busy)return;
-    setAuth(mode);setAuthVisible(true);setPendingTab(next);setKakaoPending(false);
+    setAuth(mode);setAuthVisible(true);setPendingTab(next);
     setError('');setPassword('');setConfirm('');
   };
   const submitAuth=async()=>{
@@ -157,6 +211,24 @@ export default function App(){
       enter(account);
     }
   };
+  const beginKakaoLogin=async()=>{
+    if(busy)return;
+    if(!live){setError('카카오 로그인은 서버 연결 모드에서 사용할 수 있습니다.');return;}
+    if(!kakaoNativeAppKey){setError('카카오 네이티브 앱 키를 앱 설정에 추가해야 합니다.');return;}
+    setError('');setBusy(true);setKakaoBusy(true);
+    try{
+      if(!kakaoSdkInitialized.current){
+        const { initializeKakaoSDK } = await import('@react-native-kakao/core');
+        await initializeKakaoSDK(kakaoNativeAppKey);
+        kakaoSdkInitialized.current=true;
+      }
+      const { login: kakaoSdkLogin } = await import('@react-native-kakao/user');
+      const kakaoSession=await kakaoSdkLogin();
+      const account=await fridgeApi.kakaoNativeLogin(kakaoSession.accessToken);
+      await refreshRemote(account);enter(account);
+    }catch(e){setError(e instanceof Error?e.message:'카카오 로그인에 실패했습니다.');}
+    finally{setBusy(false);setKakaoBusy(false);}
+  };
   const openItem=(item?:Item)=>{if(!session){openAuth('login','fridge');return;}setDeleteCheck(false);setDraft(item?{...item,quantity:String(item.quantity)}:{id:'',name:'',quantity:'1',unit:'개',bought:date(),expiry:date(7),storage:'냉장'});setError('');setRecipe(null);setMessage('');};
   const saveItem=async()=>{
     if(!draft||!session||busy)return;
@@ -171,12 +243,18 @@ export default function App(){
         if(!session.token)throw new Error('로그인이 필요합니다.');
         if(draft.id) await fridgeApi.update(draft.id,body,session.token);
         else await fridgeApi.create(body,session.token);
-        try{await refreshRemote(session);}catch{setDraft(null);setTab('fridge');setMessage('저장은 완료됐지만 목록 갱신에 실패했습니다. 새로고침하세요.');return;}
       }else{
-        const entry:Item={...body,id:draft.id||'item-'+Date.now()+'-'+Math.random().toString(36).slice(2,7)};
+        const entry:Item={...body,id:draft.id||'item-'+nextDemoItemId.current++};
         updateItems(draft.id?items.map(i=>i.id===draft.id?entry:i):[...items,entry]);
       }
-      setMessage(draft.id?'재료를 수정했습니다.':'재료를 등록했습니다.');setDraft(null);setTab('fridge');
+      if(draft.shoppingName){
+        setShopping(prev=>({...prev,[session.id]:(prev[session.id]??[]).filter(name=>name!==draft.shoppingName)}));
+      }
+      setDraft(null);setTab('fridge');
+      if(live){
+        try{await refreshRemote(session);}catch{setMessage('저장은 완료됐지만 목록 갱신에 실패했습니다. 새로고침하세요.');return;}
+      }
+      setMessage(draft.shoppingName?'구매한 재료를 냉장고에 추가했습니다.':draft.id?'재료를 수정했습니다.':'재료를 등록했습니다.');
     }catch(e){setError(e instanceof Error?e.message:'저장에 실패했습니다.');}
     finally{setBusy(false);}
   };
@@ -213,7 +291,7 @@ export default function App(){
     if(!photo||!session?.token||!live||busy)return;
     setBusy(true);setScanError('');
     try{
-      const result=await fridgeApi.recognize(photo.uri,photo.mimeType||'image/jpeg',scanKind,session.token);
+      const result=await fridgeApi.recognize(photo,scanKind,session.token);
       if(!Array.isArray(result))throw new Error('인식 API 응답 형식을 확인하세요.');
       setScanRows(result.map((r,i)=>({...r,id:r.id||'recognized-'+i,name:r.name||'',quantity:String(r.quantity??1),unit:r.unit||'개',bought:r.bought||date(),expiry:r.expiry||'',storage:LOCATIONS.includes(r.storage)?r.storage:'냉장',selected:true})));
       setScanSource('서버 인식 결과');
@@ -263,8 +341,59 @@ export default function App(){
   const [resetCheck,setResetCheck]=useState(false);
   const [shopping,setShopping]=useState<Record<string,string[]>>({});
   const shoppingItems=session?(shopping[session.id]||[]):[];
+  const openPurchase=async(name:string)=>{
+    if(!session||busy)return;
+    setBusy(true);setError('');setMessage('');
+    try{
+      const matches=live?await fridgeApi.searchIngredients(name):[];
+      const master=matches.find(item=>normalize(item.name)===normalize(name));
+      setDraft({id:'',name,shoppingName:name,quantity:'1',unit:master?.defaultUnit??'',
+        bought:date(),expiry:master?.defaultDays!=null?date(master.defaultDays):'',storage:'냉장'});
+    }catch(e){setMessage(e instanceof Error?e.message:'재료 정보를 불러오지 못했습니다.');}
+    finally{setBusy(false);}
+  };
   const addShopping=(names:string[])=>{if(!session)return;setShopping(prev=>({...prev,[session.id]:[...new Set([...(prev[session.id]||[]),...names])]}));setMessage('부족한 재료를 장보기 목록에 추가했어요.');};
-  const logout=()=>{setSession(null);setAuthVisible(true);setPendingTab('home');setKakaoPending(false);setConfirm('');setTab('home');setAuth('login');setScanRows([]);setPhoto(null);setScanSource('');setRemoteRecipes([]);setPassword('');setError('');setId('');setName('');setDraft(null);setRecipe(null);setResetCheck(false);setDeleteCheck(false);};
+  const logout=async()=>{
+    if(busy)return;
+    if(live && session?.token){
+      setBusy(true);
+      try{await fridgeApi.logout(session.token);}
+      catch(e){setMessage(e instanceof Error?e.message:'로그아웃에 실패했습니다.');return;}
+      finally{setBusy(false);}
+    }
+    setSession(null);setAuthVisible(true);setPendingTab('home');setConfirm('');setTab('home');setAuth('login');setScanRows([]);setMessage('');setWithdrawCheck(false);setPhoto(null);setScanSource('');setRemoteRecipes([]);setPassword('');setError('');setId('');setName('');setDraft(null);setRecipe(null);setResetCheck(false);setDeleteCheck(false);};
+  const withdraw=async()=>{
+    if(busy||!session)return;
+    const gone=session;
+    setBusy(true);setMessage('');
+    try{
+      if(live){
+        if(!gone.token)throw new Error('로그인이 필요합니다.');
+        await fridgeApi.deleteAccount(gone.token);
+        // 카카오 연결도 끊어야 다시 가입할 때 동의 화면부터 시작한다. 실패해도 서버 계정은 이미 삭제됐다.
+        if(gone.id.startsWith('kakao:')){
+          try{
+            if(!kakaoSdkInitialized.current){
+              const { initializeKakaoSDK } = await import('@react-native-kakao/core');
+              await initializeKakaoSDK(kakaoNativeAppKey);
+              kakaoSdkInitialized.current=true;
+            }
+            const { unlink } = await import('@react-native-kakao/user');
+            await unlink();
+          }catch{}
+        }
+      }else{
+        setAccounts(prev=>prev.filter(a=>a.id!==gone.id));
+        setInventories(prev=>{const next={...prev};delete next[gone.id];return next;});
+      }
+      setShopping(prev=>{const next={...prev};delete next[gone.id];return next;});
+      setSession(null);setAuthVisible(true);setPendingTab('home');setTab('home');setAuth('login');
+      setPassword('');setConfirm('');setId('');setName('');setError('');setScanRows([]);setPhoto(null);setScanSource('');setRemoteRecipes([]);
+      setDraft(null);setRecipe(null);setResetCheck(false);setDeleteCheck(false);setWithdrawCheck(false);
+      setMessage('회원 탈퇴가 완료되었습니다. 계정과 냉장고 정보가 모두 삭제되었습니다.');
+    }catch(e){setMessage(e instanceof Error?e.message:'회원 탈퇴에 실패했습니다.');}
+    finally{setBusy(false);}
+  };
   const shown=sorted.filter(i=>(!query.trim()||normalize(i.name).includes(normalize(query)))&&(filter==='전체'||(filter==='임박'?remaining(i)>=0&&remaining(i)<=3:i.storage===filter)));
   const stats=<View style={s.stats}>{[[items.length,'전체 재료'],[urgent.length,'임박 재료'],[expired.length,'기한 경과']].map(([v,l])=><View key={l} style={s.stat}><Text style={s.statNum}>{v}</Text><Text style={s.note}>{l}</Text></View>)}</View>;
   return <SafeAreaProvider><SafeAreaView style={s.safe} edges={['top','bottom']}><StatusBar barStyle="dark-content"/><KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}>
@@ -280,6 +409,7 @@ export default function App(){
     {(authVisible||!session) ? <ScrollView contentContainerStyle={s.authContent} keyboardShouldPersistTaps="handled">
       {auth==='signup'&&<Pressable onPress={()=>openAuth('login','home')}><Text style={s.link}>‹ 로그인으로 돌아가기</Text></Pressable>}
       <Text style={s.title}>{auth==='login'?'로그인':'회원가입'}</Text>
+      {!!message&&<Text accessibilityRole="alert" style={s.success}>{message}</Text>}
       <View style={s.authCard}>
       {auth==='signup'&&<Field label="닉네임" value={name} onChange={setName} placeholder="닉네임"/>}
       <Field label="아이디" value={id} onChange={setId} placeholder="아이디"/>
@@ -288,8 +418,8 @@ export default function App(){
       <Pressable onPress={()=>setShowPassword(v=>!v)}><Text style={s.link}>{showPassword?'비밀번호 숨기기':'비밀번호 표시'}</Text></Pressable>
       {!!error&&<Text accessibilityRole="alert" style={s.error}>{error}</Text>}
       <Button title={busy?'처리 중...':auth==='login'?'로그인':'회원가입 완료'} onPress={submitAuth} disabled={busy}/>
-      <Pressable style={s.kakao} onPress={()=>setKakaoPending(v=>!v)}><Text style={s.kakaoText}>●  카카오로 {auth==='login'?'로그인':'시작하기'}</Text></Pressable>
-      {kakaoPending&&<View style={s.panel}><Text style={s.note}>카카오 인증 연동 전입니다. 실제 카카오 계정 정보를 받지 않습니다.</Text>{!live&&<Button secondary title="카카오 시연 계정으로 접속" onPress={()=>enter(DEMO)}/>}</View>}
+      <Pressable accessibilityRole="button" disabled={busy||!kakaoNativeAppKey} style={[s.kakao,(!kakaoNativeAppKey||busy)&&{opacity:.55}]} onPress={beginKakaoLogin}><Text style={s.kakaoText}>{kakaoBusy?'카카오 연결 중...':`●  카카오로 ${auth==='login'?'로그인':'시작하기'}`}</Text></Pressable>
+      {!kakaoNativeAppKey&&<Text style={s.tiny}>카카오 네이티브 앱 키를 설정하고 개발용 앱을 빌드해야 카카오톡 로그인에 연결됩니다.</Text>}
       <Button secondary title={auth==='login'?'회원가입':'로그인으로 돌아가기'} onPress={()=>openAuth(auth==='login'?'signup':'login',pendingTab)}/>
       </View>
       {!live&&<View style={s.demo}><Text style={s.label}>테스트 계정</Text><Text style={s.note}>demo / 1234</Text><Button secondary title="테스트 계정 입력" onPress={()=>{setAuth('login');setId(DEMO.id);setPassword('1234');setError('');}}/><Text style={s.tiny}>실제 비밀번호는 입력하지 마세요.</Text></View>}
@@ -320,6 +450,9 @@ export default function App(){
           <View style={s.plate}>{!ranked[0].server&&recipeArt[ranked[0].id]?<Image source={recipeArt[ranked[0].id]} style={s.foodArt} resizeMode="contain"/>:<Text style={s.plateFood}>🍽</Text>}</View>
           <Text style={s.featureName}>{ranked[0].name}</Text>
           <Text style={s.featureMeta}>{ranked[0].mins}분 {session?' · '+match(ranked[0],items)+'% 재료 일치':' · 오늘의 추천 메뉴'}</Text>
+          {featuredExpiring.length > 0 && <Text style={s.featureMeta}>
+            소비기한 3일 이내 {featuredExpiring.length}종 활용 · {featuredExpiring.slice(0,3).join(', ')}{featuredExpiring.length > 3 ? ' 외 '+(featuredExpiring.length-3)+'종' : ''}
+          </Text>}
           <Text style={s.featureLink}>레시피 보기  →</Text>
         </Pressable>}
         <View style={s.quickActions}>
@@ -345,12 +478,13 @@ export default function App(){
         {scanRows.map((r,i)=><View key={r.id} style={s.panel}>
           <View style={s.row}><Text style={s.section}>{String(i+1).padStart(2,'0')}  식재료</Text><Switch value={r.selected} onValueChange={v=>patchScan(r.id,{selected:v})}/></View>
           {!!r.rawText&&<Text style={s.note}>원문 · {r.rawText}</Text>}
-          <Field label="재료명" value={r.name} onChange={v=>patchScan(r.id,{name:v})}/>
-          {!!r.suggestion&&r.suggestion!==r.name&&<Pressable onPress={()=>patchScan(r.id,{name:r.suggestion!,suggestion:undefined})}><Text style={s.link}>혹시 “{r.suggestion}”인가요? 눌러서 적용</Text></Pressable>}
+          <ScanIngredientPicker row={r} onChange={patch=>patchScan(r.id,patch)}/>
           {r.matched===false&&<Text style={s.tiny}>목록에 없는 재료입니다. 이름을 확인하고 소비기한을 직접 입력하세요.</Text>}
-          <View style={s.quickActions}><View style={{flex:1}}><Field label="수량" value={r.quantity} onChange={v=>patchScan(r.id,{quantity:v})} numeric/></View><View style={{flex:1}}><Field label="단위" value={r.unit} onChange={v=>patchScan(r.id,{unit:v})}/></View></View>
+          <View style={s.quickActions}><View style={{flex:1}}><Field label="수량" value={r.quantity} onChange={v=>patchScan(r.id,{quantity:v})} numeric/></View><View style={{flex:1}}><Field label="단위" value={r.unit} onChange={v=>patchScan(r.id,{unit:v})} placeholder="개, g, 팩, 봉지"/></View></View>
+          {r.matched && !r.unit && <Text style={s.tiny}>사용할 단위를 입력하세요.</Text>}
+          {r.quantity==='' && <Text style={s.tiny}>수량을 입력하세요.</Text>}
           <Field label="구매일" value={r.bought} onChange={v=>patchScan(r.id,{bought:v})} placeholder="YYYY-MM-DD"/>
-          <Field label="소비기한" value={r.expiry} onChange={v=>patchScan(r.id,{expiry:v})} placeholder="YYYY-MM-DD"/>
+          <Field label="소비기한" value={r.expiry} onChange={v=>patchScan(r.id,{expiry:v,expiryEdited:true})} placeholder="YYYY-MM-DD"/>
           <View style={s.chips}>{LOCATIONS.map(l=><Chip key={l} title={l} selected={r.storage===l} onPress={()=>patchScan(r.id,{storage:l})}/>)}</View>
         </View>)}
         {!!scanError&&<Text style={s.error}>{scanError}</Text>}
@@ -386,10 +520,25 @@ export default function App(){
         {(!ranked.length||possibleOnly&&!possible.length)&&<Text style={s.note}>지금 바로 조리할 수 있는 메뉴가 없어요.</Text>}
       </> : <>
         <Text style={s.title}>마이페이지</Text><View style={s.panel}><Text style={s.bigFood}>☺</Text><Text style={s.section}>{session?.name}님</Text><Text style={s.note}>@{session?.id}</Text>{stats}</View>
-        <View style={s.panel}><Heading title="장보기 목록"/>{shoppingItems.length?shoppingItems.map(n=><View key={n} style={s.row}><Text style={s.label}>{n}</Text><Pressable onPress={()=>setShopping(prev=>({...prev,[session!.id]:shoppingItems.filter(x=>x!==n)}))}><Text style={s.link}>구매 완료 ✓</Text></Pressable></View>):<Text style={s.note}>추천 메뉴에서 부족한 재료를 추가해 보세요.</Text>}</View>
+        <View style={s.panel}><Heading title="장보기 목록"/>
+          {shoppingItems.length ? shoppingItems.map(n=><View key={n} style={s.row}>
+            <Text style={s.label}>{n}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={n+' 구매 완료 후 냉장고에 등록'}
+              disabled={busy} onPress={()=>openPurchase(n)}>
+              <Text style={s.link}>구매 완료 · 냉장고에 등록</Text>
+            </Pressable>
+          </View>) : <Text style={s.note}>추천 메뉴에서 부족한 재료를 추가해 보세요.</Text>}
+        </View>
         <View style={s.panel}><View style={s.row}><View style={{flex:1}}><Text style={s.label}>소비기한 알림 설정 (시연)</Text><Text style={s.tiny}>실제 푸시 알림은 서버 연동 후 지원</Text></View><Switch value={notice} onValueChange={setNotice}/></View>
         {!live&&<Button title={resetCheck?'예시 데이터로 초기화 확정':'예시 데이터로 초기화'} secondary onPress={()=>{if(resetCheck){updateItems(seed());setResetCheck(false);setMessage('예시 데이터로 초기화했어요.');}else setResetCheck(true);}}/>}{resetCheck&&<Button title="초기화 취소" secondary onPress={()=>setResetCheck(false)}/>}
-        <Button danger title="로그아웃" onPress={logout}/></View><Text style={s.tiny}>{live?'서버 연결 모드 · 서버 인증 없이 냉장고 1개를 함께 사용합니다':'시연 모드 · 실제 인증 및 DB 미연동'}</Text>
+        <Button danger title="로그아웃" onPress={logout} disabled={busy}/></View>
+        {session&&session.id!==DEMO.id&&<View style={s.panel}>
+          <Text style={s.label}>회원 탈퇴</Text>
+          <Text style={s.tiny}>계정, 냉장고 재료, 장보기 목록이 모두 삭제되며 되돌릴 수 없습니다.{session.id.startsWith('kakao:')?' 카카오 계정 연결도 해제됩니다.':''}</Text>
+          {withdrawCheck&&<Text style={s.error}>정말 탈퇴하시겠어요? 한 번 더 누르면 바로 삭제됩니다.</Text>}
+          <Button danger title={busy&&withdrawCheck?'탈퇴 처리 중...':withdrawCheck?'확인: 회원 탈퇴':'회원 탈퇴'} onPress={()=>withdrawCheck?void withdraw():setWithdrawCheck(true)} disabled={busy}/>
+          {withdrawCheck&&<Button secondary title="취소" onPress={()=>setWithdrawCheck(false)} disabled={busy}/>}
+        </View>}<Text style={s.tiny}>{live?'서버 연결 모드 · 내 계정의 냉장고':'시연 모드 · 실제 인증 및 DB 미연동'}</Text>
       </>}
       </ScrollView>
       {!draft&&<View style={s.nav}>{TABS.map(t=><Pressable accessibilityRole="tab" accessibilityState={{selected:tab===t.id}} key={t.id} style={s.navItem} onPress={()=>{if(busy)return;if((t.id==='fridge'||t.id==='my')&&!session)openAuth('login',t.id);else go(t.id);}}><Text style={[s.navIcon,tab===t.id&&{color:C.blue}]}>{t.icon}</Text><Text style={[s.tiny,tab===t.id&&{color:C.blue,fontWeight:'800'}]}>{t.title}</Text></Pressable>)}</View>}

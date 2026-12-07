@@ -19,7 +19,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.capstone.fridgerecipe.common.ApiException;
-import com.capstone.fridgerecipe.ingredient.IngredientService;
 
 /**
  * 규칙 기반 레시피 추천. 규칙과 상수는 docs/recommendation-design.md를 따른다.
@@ -45,7 +44,7 @@ public class RecommendationService {
 	}
 
 	@Transactional(readOnly = true)
-	public List<Recommendation> recommend(int limit) {
+	public List<Recommendation> recommend(long userId, int limit) {
 		if (limit < 1 || limit > MAX_LIMIT) {
 			throw ApiException.badRequest("limit은 1~" + MAX_LIMIT + " 사이여야 합니다");
 		}
@@ -59,7 +58,7 @@ public class RecommendationService {
 			FROM user_ingredients WHERE user_id = ? AND management_date >= ? GROUP BY ingredient_id
 			""", rs -> {
 			owned.put(rs.getLong("ingredient_id"), rs.getObject("earliest", LocalDate.class));
-		}, IngredientService.DEFAULT_USER_ID, today);
+		}, userId, today);
 		if (owned.isEmpty()) {
 			return List.of();
 		}
@@ -90,9 +89,12 @@ public class RecommendationService {
 			List<String> ownedNames = new ArrayList<>();
 			List<String> missingNames = new ArrayList<>();
 			List<String> expiringUsed = new ArrayList<>();
+			Map<String, Boolean> ingredientAvailability = new LinkedHashMap<>();
 			for (Item item : recipe.ingredients) {
+				boolean available = owned.containsKey(item.id);
+				ingredientAvailability.put(item.name, available);
 				if (item.required) {
-					(owned.containsKey(item.id) ? ownedNames : missingNames).add(item.name);
+					(available ? ownedNames : missingNames).add(item.name);
 				}
 				// 임박 재료 활용은 필수·선택 재료 전체로 본다.
 				if (expiring.contains(item.id)) {
@@ -115,7 +117,7 @@ public class RecommendationService {
 				- W_MISSING * penalty;
 			result.add(new Recommendation(new RecipeSummary(recipe.id, recipe.name),
 				BigDecimal.valueOf(score).setScale(2, RoundingMode.HALF_UP).doubleValue(),
-				ownedNames, missingNames, expiringUsed, ownedNames.size(), total));
+				ownedNames, missingNames, expiringUsed, ownedNames.size(), total, ingredientAvailability));
 		}
 
 		// 5. 점수 내림차순(같으면 레시피 id 오름차순)
@@ -131,7 +133,8 @@ public class RecommendationService {
 		List<String> missingIngredients,
 		List<String> expiringIngredientsUsed,
 		int matchedCount,
-		int totalCount) {
+		int totalCount,
+		Map<String, Boolean> ingredientAvailability) {
 	}
 
 	public record RecipeSummary(long id, String name) {

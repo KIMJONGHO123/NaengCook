@@ -25,7 +25,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.web.servlet.MockMvc;
 
 import com.capstone.fridgerecipe.common.ApiException;
 import com.capstone.fridgerecipe.recognition.OpenAiVisionClient;
@@ -40,18 +39,12 @@ import com.sun.net.httpserver.HttpServer;
 @SpringBootTest
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
-class RecognitionTests {
+class RecognitionTests extends AccountTestSupport {
 
 	static final byte[] JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 16, 'J', 'F', 'I', 'F'};
 
 	@Autowired
-	MockMvc mvc;
-
-	@Autowired
 	JdbcTemplate jdbc;
-
-	@Autowired
-	ObjectMapper json;
 
 	@MockitoBean
 	VisionClient vision;
@@ -59,7 +52,7 @@ class RecognitionTests {
 	private org.springframework.test.web.servlet.ResultActions recognize(byte[] bytes, String name, String type)
 		throws Exception {
 		var file = new MockMultipartFile("image", name, "image/jpeg", bytes);
-		var req = multipart("/api/ingredients/recognize").file(file);
+		var req = multipart("/api/ingredients/recognize").file(file).header("Authorization", authorization);
 		if (type != null) {
 			req.param("type", type);
 		}
@@ -86,10 +79,12 @@ class RecognitionTests {
 			.andExpect(jsonPath("$.items[0].category").value("육류"))
 			.andExpect(jsonPath("$.items[0].defaultDays").value(3))
 			.andExpect(jsonPath("$.items[0].quantity").value(500))
+			.andExpect(jsonPath("$.items[0].unitDefaulted").value(false))
 			// 별칭: 달걀 → 계란, 단위를 모르면 기준 단위를 쓴다.
 			.andExpect(jsonPath("$.items[1].name").value("계란"))
 			.andExpect(jsonPath("$.items[1].matched").value(true))
 			.andExpect(jsonPath("$.items[1].unit").value("개"))
+			.andExpect(jsonPath("$.items[1].unitDefaulted").value(true))
 			// V4에서 추가한 별칭: 삼겹살 → 돼지고기는 자동 매칭된다.
 			.andExpect(jsonPath("$.items[2].name").value("돼지고기"))
 			.andExpect(jsonPath("$.items[2].matched").value(true))
@@ -123,7 +118,7 @@ class RecognitionTests {
 
 		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM user_ingredients", Integer.class)).isZero();
 		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ingredients", Integer.class)).isEqualTo(masterBefore);
-		mvc.perform(get("/api/ingredients")).andExpect(jsonPath("$.length()").value(0));
+		mvc.perform(get("/api/ingredients").header("Authorization", authorization)).andExpect(jsonPath("$.length()").value(0));
 	}
 
 	@Test
@@ -134,7 +129,7 @@ class RecognitionTests {
 		recognize("not an image".getBytes(StandardCharsets.UTF_8), "a.jpg", "receipt")
 			.andExpect(status().isBadRequest());
 		recognize(new byte[0], "a.jpg", "receipt").andExpect(status().isBadRequest());
-		mvc.perform(multipart("/api/ingredients/recognize").param("type", "receipt"))
+		mvc.perform(multipart("/api/ingredients/recognize").header("Authorization", authorization).param("type", "receipt"))
 			.andExpect(status().isBadRequest());
 	}
 
