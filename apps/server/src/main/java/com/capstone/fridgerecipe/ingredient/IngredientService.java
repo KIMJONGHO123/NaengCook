@@ -26,15 +26,13 @@ import com.capstone.fridgerecipe.ingredient.IngredientDtos.IngredientResponse;
 @Service
 public class IngredientService {
 
-	/** 인증 도입 전까지 모든 요청은 V2에서 넣은 기본 사용자(id 1)의 냉장고를 다룬다. */
-	public static final long DEFAULT_USER_ID = 1L;
-
 	private static final Map<String, String> SORT_ORDER = Map.of(
 		"expiry", "ui.management_date, ui.id",
 		"created", "ui.created_at, ui.id");
 
 	private static final String SELECT_OWNED = """
 		SELECT ui.id, i.name, ui.quantity, ui.unit, COALESCE(ui.category, i.category) AS category,
+		       COALESCE(ui.storage_type, 'REFRIGERATED') AS storage_type,
 		       ui.management_date, ui.created_at
 		FROM user_ingredients ui
 		JOIN ingredients i ON i.id = ui.ingredient_id
@@ -50,18 +48,18 @@ public class IngredientService {
 	}
 
 	@Transactional(readOnly = true)
-	public List<IngredientResponse> list(String sort) {
+	public List<IngredientResponse> list(long userId, String sort) {
 		String orderBy = SORT_ORDER.get(sort);
 		if (orderBy == null) {
 			throw ApiException.badRequest("sort는 expiry 또는 created만 사용할 수 있습니다");
 		}
 		LocalDate today = LocalDate.now(clock);
 		return jdbc.query(SELECT_OWNED + " ORDER BY " + orderBy,
-			(rs, n) -> toResponse(rs, today), DEFAULT_USER_ID);
+			(rs, n) -> toResponse(rs, today), userId);
 	}
 
 	@Transactional
-	public IngredientResponse create(IngredientRequest request) {
+	public IngredientResponse create(long userId, IngredientRequest request) {
 		String category = validCategory(request.category());
 		MasterIngredient master = resolveOrCreate(request.name().trim());
 		String unit = firstNonBlank(request.unit(), master.defaultUnit());
@@ -75,25 +73,26 @@ public class IngredientService {
 		var keys = new GeneratedKeyHolder();
 		jdbc.update(con -> {
 			PreparedStatement ps = con.prepareStatement("""
-				INSERT INTO user_ingredients (user_id, ingredient_id, quantity, unit, category, management_date, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO user_ingredients (user_id, ingredient_id, quantity, unit, category, storage_type, management_date, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				""", new String[] {"id"});
-			ps.setLong(1, DEFAULT_USER_ID);
+			ps.setLong(1, userId);
 			ps.setLong(2, master.id());
 			ps.setBigDecimal(3, request.quantity());
 			ps.setString(4, unit);
 			ps.setString(5, category);
-			ps.setObject(6, managementDate);
-			ps.setTimestamp(7, Timestamp.valueOf(LocalDateTime.now(clock)));
+			ps.setString(6, storageType(request.storageType(), IngredientDtos.DEFAULT_STORAGE_TYPE));
+			ps.setObject(7, managementDate);
+			ps.setTimestamp(8, Timestamp.valueOf(LocalDateTime.now(clock)));
 			return ps;
 		}, keys);
-		return find(keys.getKey().longValue());
+		return find(userId, keys.getKey().longValue());
 	}
 
 	/** 관리 날짜는 expirationDate를 보냈을 때만 바뀐다. 카테고리를 바꿔도 다시 계산하지 않는다. */
 	@Transactional
-	public IngredientResponse update(long id, IngredientRequest request) {
-		IngredientResponse current = find(id);
+	public IngredientResponse update(long userId, long id, IngredientRequest request) {
+		IngredientResponse current = find(userId, id);
 		String category = validCategory(request.category());
 		MasterIngredient master = resolveOrCreate(request.name().trim());
 		String unit = firstNonBlank(request.unit(), current.unit());
@@ -103,15 +102,16 @@ public class IngredientService {
 
 		jdbc.update("""
 			UPDATE user_ingredients
-			SET ingredient_id = ?, quantity = ?, unit = ?, category = ?, management_date = ?
+			SET ingredient_id = ?, quantity = ?, unit = ?, category = ?, storage_type = ?, management_date = ?
 			WHERE id = ? AND user_id = ?
-			""", master.id(), request.quantity(), unit, category, managementDate, id, DEFAULT_USER_ID);
-		return find(id);
+			""", master.id(), request.quantity(), unit, category,
+			storageType(request.storageType(), current.storageType()), managementDate, id, userId);
+		return find(userId, id);
 	}
 
 	@Transactional
-	public void delete(long id) {
-		int deleted = jdbc.update("DELETE FROM user_ingredients WHERE id = ? AND user_id = ?", id, DEFAULT_USER_ID);
+	public void delete(long userId, long id) {
+		int deleted = jdbc.update("DELETE FROM user_ingredients WHERE id = ? AND user_id = ?", id, userId);
 		if (deleted == 0) {
 			throw ApiException.notFound("재료를 찾을 수 없습니다");
 		}
@@ -140,9 +140,9 @@ public class IngredientService {
 			like, like, q, prefix);
 	}
 
-	private IngredientResponse find(long id) {
+	private IngredientResponse find(long userId, long id) {
 		LocalDate today = LocalDate.now(clock);
-		return jdbc.query(SELECT_OWNED + " AND ui.id = ?", (rs, n) -> toResponse(rs, today), DEFAULT_USER_ID, id)
+		return jdbc.query(SELECT_OWNED + " AND ui.id = ?", (rs, n) -> toResponse(rs, today), userId, id)
 			.stream()
 			.findFirst()
 			.orElseThrow(() -> ApiException.notFound("재료를 찾을 수 없습니다"));
@@ -212,8 +212,13 @@ public class IngredientService {
 		LocalDate date = rs.getObject("management_date", LocalDate.class);
 		BigDecimal quantity = Numbers.plain(rs.getBigDecimal("quantity"));
 		return new IngredientResponse(rs.getLong("id"), rs.getString("name"), quantity, rs.getString("unit"),
-			rs.getString("category"), date, ChronoUnit.DAYS.between(today, date),
+			rs.getString("category"), rs.getString("storage_type"), date, ChronoUnit.DAYS.between(today, date),
 			rs.getTimestamp("created_at").toLocalDateTime().toLocalDate());
+	}
+
+	/** 요청에 보관 방법이 없으면 fallback(추가: 냉장, 수정: 기존 값)을 쓴다. 값 검증은 DTO의 @Pattern이 한다. */
+	private static String storageType(String requested, String fallback) {
+		return requested != null && !requested.isBlank() ? requested : fallback;
 	}
 
 	private static String firstNonBlank(String first, String second) {

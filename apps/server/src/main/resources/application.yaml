@@ -28,3 +28,5 @@ gemini:
   model: ${GEMINI_MODEL:}
   base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
   timeout-seconds: 60
+kakao:
+  app-id: ${KAKAO_APP_ID:}

@@ -3,7 +3,7 @@
 캡스톤 디자인 1 프로젝트 공간입니다. 4인 팀이 개발하는 AI 기반 냉장고 식재료 관리 및
 레시피 추천 모바일 앱입니다. 식재료 등록, 소비기한 관리와 임박 재료 우선 추천을 목표로 합니다.
 현재 구현은 **개발 환경, Flyway DB 스키마와 레시피 시드 데이터, 재료 CRUD·자동완성·레시피·추천 API**입니다.
-API는 `docs/api-spec.md`를 따릅니다. 인증, 알림, 모바일 화면 연동은 아직 구현하지 않았습니다. 사진 AI 재료 인식 API는 구현했고 Gemini로 합성 영수증 호출을 확인했습니다(실제 영수증 사진은 아직 검증하지 않았습니다).
+API는 `docs/api-spec.md`를 따릅니다. 모바일에서 회원가입·로그인하면 계정별 냉장고와 추천을 사용합니다. 기존 공용 냉장고의 데이터는 기본 사용자 소유로 보존합니다. 사진 AI 재료 인식 API는 구현했고 Gemini로 합성 영수증 호출을 확인했습니다(실제 영수증 사진은 아직 검증하지 않았습니다).
 
 ## 기술 스택 및 고정 버전
 
@@ -120,6 +120,18 @@ Copy-Item apps/mobile/.env.example apps/mobile/.env
 | MAFRA_API_KEY | 선택 사항. 레시피 시드를 다시 만들 때만 필요한 농식품공공데이터포털 인증키 |
 | GEMINI_API_KEY / GEMINI_MODEL | 선택 사항. 사진 AI 재료 인식(`POST /api/ingredients/recognize`)용(기본 제공자). 둘 중 하나라도 없으면 해당 API만 503이고 나머지는 정상. 모델은 이미지 입력을 지원하는 모델 ID를 계정에서 확인해 넣는다. 모델이 일시적으로 혼잡하면(503) 다른 모델로 바꿔 본다 |
 | AI_PROVIDER | 선택 사항. `gemini`(기본값) 또는 `openai`. `openai`이면 `OPENAI_API_KEY` / `OPENAI_MODEL`을 쓴다 |
+| KAKAO_APP_ID | 선택 사항. 카카오 디벨로퍼스 > 앱 > 일반의 숫자 앱 ID. 서버가 이 앱에서 발급된 카카오 토큰만 받는다. 없으면 카카오 로그인 API만 503 |
+| EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY | 네이티브 카카오톡 로그인을 위한 공개 앱 키. 모바일 `.env`에 둔다 |
+
+### 카카오 로그인 APK 빌드
+
+카카오 로그인은 네이티브 SDK를 쓰므로 Expo Go에서는 동작하지 않고, 직접 빌드한 Android 앱(APK)이 필요하다.
+
+1. 루트 `.env`에 `KAKAO_APP_ID`, 모바일 `.env`에 `EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY`와 `EXPO_PUBLIC_API_URL`(PC의 LAN IP)을 넣는다.
+2. 카카오 디벨로퍼스 > 플랫폼 > Android에 패키지명 `com.naengcook.mobile`과 **APK에 서명한 키의 키 해시**를 등록한다.
+   prebuild로 만든 릴리스 APK도 기본적으로 `android/app/debug.keystore`로 서명된다. 서명 키가 바뀌면 키 해시를 다시 등록한다.
+3. 네이티브 앱 키는 빌드할 때 앱에 들어간다. 키를 넣거나 바꾼 뒤에는 `npx expo prebuild --clean` 후 다시 빌드한다.
+4. 앱은 로컬 서버에 `http://`로 접속하므로 `app.config.js`에서 `usesCleartextTraffic`을 켜 두었다. 운영 서버는 HTTPS를 사용한다.
 
 `EXPO_PUBLIC_*` 값은 앱에 포함되므로 AI API 키, 비밀번호, 토큰을 절대 넣지 않습니다.
 AI 키는 서버(루트 `.env`)에만 두며, 앱은 서버 API만 호출합니다. 사진 인식은 올린 이미지를 AI 제공자(Gemini 또는 OpenAI)로 전송하므로
