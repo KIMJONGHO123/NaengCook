@@ -2,8 +2,8 @@
 
 캡스톤 디자인 1 프로젝트 공간입니다. 4인 팀이 개발하는 AI 기반 냉장고 식재료 관리 및
 레시피 추천 모바일 앱입니다. 식재료 등록, 소비기한 관리와 임박 재료 우선 추천을 목표로 합니다.
-현재 구현은 **초기 개발 환경과 `GET /api/status`**입니다.
-인증, 식재료 CRUD, AI, 추천, 알림, 실제 DB 테이블은 아직 구현하지 않았습니다.
+현재 구현은 **개발 환경, Flyway DB 스키마와 레시피 시드 데이터, 재료 CRUD·자동완성·레시피·추천 API**입니다.
+API는 `docs/api-spec.md`를 따릅니다. 모바일에서 회원가입·로그인하면 계정별 냉장고와 추천을 사용합니다. 기존 공용 냉장고의 데이터는 기본 사용자 소유로 보존합니다. 사진 AI 재료 인식 API는 구현했고 Gemini로 합성 영수증 호출을 확인했습니다(실제 영수증 사진은 아직 검증하지 않았습니다).
 
 ## 기술 스택 및 고정 버전
 
@@ -24,7 +24,7 @@
 모바일 의존성의 실제 패치 버전은 `apps/mobile/package-lock.json`으로 고정합니다.
 팀원은 `npm ci`를 사용하며 SDK나 React Native를 개별적으로 업그레이드하지 않습니다.
 Gradle은 별도 설치가 필요 없습니다. Wrapper 배포 파일의 SHA256을 검증합니다.
-Spring Web, Data JPA, Validation, MySQL Driver, Boot Test를 사용합니다.
+Spring Web, Data JPA, Validation, Flyway, MySQL Driver, Boot Test를 사용합니다.
 H2는 DB 없이 테스트하기 위한 **테스트 전용** 의존성입니다.
 
 ## 폴더 구조
@@ -41,7 +41,7 @@ NaengCook/
 │   │   └── package-lock.json
 │   └── server/
 │       ├── src/main/java/com/capstone/fridgerecipe/
-│       ├── src/main/resources/   # 공통, local, prod 설정
+│       ├── src/main/resources/   # 공통, local, prod 설정, db/migration
 │       ├── src/test/             # H2 컨텍스트 / 서버 상태 API 테스트
 │       ├── gradle/wrapper/
 │       └── build.gradle
@@ -117,8 +117,25 @@ Copy-Item apps/mobile/.env.example apps/mobile/.env
 | SPRING_PROFILES_ACTIVE | 로컬: local |
 | SERVER_ADDRESS | 선택 사항, 기본 0.0.0.0 (LAN 접근 가능) |
 | EXPO_PUBLIC_API_URL | 모바일 `.env`의 공개 API 주소 |
+| MAFRA_API_KEY | 선택 사항. 레시피 시드를 다시 만들 때만 필요한 농식품공공데이터포털 인증키 |
+| GEMINI_API_KEY / GEMINI_MODEL | 선택 사항. 사진 AI 재료 인식(`POST /api/ingredients/recognize`)용(기본 제공자). 둘 중 하나라도 없으면 해당 API만 503이고 나머지는 정상. 모델은 이미지 입력을 지원하는 모델 ID를 계정에서 확인해 넣는다. 모델이 일시적으로 혼잡하면(503) 다른 모델로 바꿔 본다 |
+| AI_PROVIDER | 선택 사항. `gemini`(기본값) 또는 `openai`. `openai`이면 `OPENAI_API_KEY` / `OPENAI_MODEL`을 쓴다 |
+| KAKAO_APP_ID | 선택 사항. 카카오 디벨로퍼스 > 앱 > 일반의 숫자 앱 ID. 서버가 이 앱에서 발급된 카카오 토큰만 받는다. 없으면 카카오 로그인 API만 503 |
+| EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY | 네이티브 카카오톡 로그인을 위한 공개 앱 키. 모바일 `.env`에 둔다 |
+
+### 카카오 로그인 APK 빌드
+
+카카오 로그인은 네이티브 SDK를 쓰므로 Expo Go에서는 동작하지 않고, 직접 빌드한 Android 앱(APK)이 필요하다.
+
+1. 루트 `.env`에 `KAKAO_APP_ID`, 모바일 `.env`에 `EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY`와 `EXPO_PUBLIC_API_URL`(PC의 LAN IP)을 넣는다.
+2. 카카오 디벨로퍼스 > 플랫폼 > Android에 패키지명 `com.naengcook.mobile`과 **APK에 서명한 키의 키 해시**를 등록한다.
+   prebuild로 만든 릴리스 APK도 기본적으로 `android/app/debug.keystore`로 서명된다. 서명 키가 바뀌면 키 해시를 다시 등록한다.
+3. 네이티브 앱 키는 빌드할 때 앱에 들어간다. 키를 넣거나 바꾼 뒤에는 `npx expo prebuild --clean` 후 다시 빌드한다.
+4. 앱은 로컬 서버에 `http://`로 접속하므로 `app.config.js`에서 `usesCleartextTraffic`을 켜 두었다. 운영 서버는 HTTPS를 사용한다.
 
 `EXPO_PUBLIC_*` 값은 앱에 포함되므로 AI API 키, 비밀번호, 토큰을 절대 넣지 않습니다.
+AI 키는 서버(루트 `.env`)에만 두며, 앱은 서버 API만 호출합니다. 사진 인식은 올린 이미지를 AI 제공자(Gemini 또는 OpenAI)로 전송하므로
+영수증 같은 개인정보가 담긴 사진은 사용자에게 안내한 뒤에만 보냅니다. 서버는 이미지를 저장하지 않습니다.
 운영 환경은 `SPRING_PROFILES_ACTIVE=prod`와 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를
 외부 환경변수로 제공합니다. prod는 로컬 `.env`를 읽지 않습니다.
 
@@ -147,7 +164,7 @@ MySQL 설치 경로나 관리자 이름이 다르면:
 powershell -ExecutionPolicy Bypass -File scripts/setup-local-mysql.ps1 -MySqlPath "D:\MySQL\bin\mysql.exe" -AdminUser root
 ```
 
-DB는 `utf8mb4`와 `utf8mb4_0900_ai_ci`로 생성하며 업무용 테이블은 생성하지 않습니다.
+DB는 `utf8mb4`와 `utf8mb4_0900_ai_ci`로 생성합니다. 업무용 테이블은 서버를 시작할 때 Flyway가 만듭니다.
 데이터는 로컬 MySQL 서비스의 데이터 디렉터리에 저장됩니다.
 이미 DB/계정이 준비돼 있으면 최초 설정은 다시 실행할 필요가 없습니다.
 
@@ -166,7 +183,14 @@ cd apps/server
 
 macOS/Linux에서는 `chmod +x gradlew` 후 `./gradlew build`, `./gradlew bootRun`을 사용합니다.
 첫 실행은 Gradle과 의존성 다운로드로 시간이 걸릴 수 있습니다.
-JPA는 `ddl-auto=none`이므로 테이블을 자동 생성하지 않습니다.
+JPA는 `ddl-auto=none`이므로 테이블을 만들지 않습니다. 서버가 시작될 때 Flyway가 `db/migration`의 SQL을 순서대로 적용합니다.
+이미 머지된 마이그레이션 파일은 고치지 말고 `V4__설명.sql`처럼 다음 번호의 새 파일을 추가합니다.
+V2는 카테고리·기본 사용자, V3는 레시피 537개 시드, V4는 사진 인식용 별칭 추가입니다. V3는 아래 스크립트가 만든 파일이며 직접 고치지 않습니다.
+
+```powershell
+# 레시피 시드를 다시 만들 때만 (루트에서, .env에 MAFRA_API_KEY 필요)
+powershell -ExecutionPolicy Bypass -File scripts/generate-recipe-seed.ps1
+```
 DB 연결 성공은 시작 로그의 HikariPool 연결 및 EntityManagerFactory 초기화로 확인합니다.
 
 다른 터미널 또는 Postman에서:
@@ -227,7 +251,8 @@ EXPO_PUBLIC_API_URL=http://192.168.0.10:8080
 PC 웹 또는 macOS iOS 시뮬레이터는 `http://localhost:8080`을 사용할 수 있습니다.
 값을 바꾼 뒤 앱을 완전히 새로고침하거나 Expo를 다시 실행합니다.
 Windows 방화벽은 필요한 경우 신뢰하는 개인 네트워크에서만 Node와 서버의 접근을 허용합니다.
-현재 기본 화면은 API 주소만 표시하며 자동 API 호출은 없습니다. 웹 API 호출의 CORS 설정은 후속 기능 개발 시 추가합니다.
+이 프로젝트는 모바일 앱(iOS/Android)만 대상으로 하며 웹으로는 접속하지 않으므로 서버에 CORS 설정을 두지 않습니다.
+웹 대상을 추가하게 되면 그때 CORS를 설정합니다.
 
 ## 검증 명령
 
@@ -249,7 +274,8 @@ npx.cmd expo export --platform all
 .\gradlew.bat clean build
 ```
 
-H2 테스트는 컨텍스트 로딩과 서버 상태 API 응답을 검사합니다. 실제 MySQL 검증을 대신하지 않습니다.
+H2 테스트는 컨텍스트 로딩, 서버 상태 API, Flyway 마이그레이션과 시드 데이터, 재료 등록부터 추천까지의 API 흐름을 검사합니다.
+실제 MySQL 검증을 대신하지 않습니다.
 이번 PC에서 수행한 결과와 미완료 항목은 `docs/verification.md`를 확인하세요.
 
 ## 자주 발생하는 오류

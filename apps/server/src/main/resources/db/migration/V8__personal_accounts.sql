@@ -1,0 +1,9 @@
+ALTER TABLE users ADD COLUMN login_id VARCHAR(20) NULL UNIQUE;
+ALTER TABLE users ADD COLUMN password_hash VARCHAR(255) NULL;
+
+CREATE TABLE account_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  expires_at DATETIME NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
