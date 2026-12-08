@@ -6,7 +6,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { ingredientIcon } from '../lib/ingredientIcon';
-import { fridgeApi, isApiEnabled, type IngredientInput, type IngredientMaster, type RecipeResponse, type RecognizeKind } from '../lib/fridgeApi';
+import { fridgeApi, isApiEnabled, storageDaysOf, type IngredientInput, type IngredientMaster, type RecipeResponse, type RecognizeKind, type StorageDays } from '../lib/fridgeApi';
 
 const kakaoNativeAppKey = process.env.EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY ?? '';
 
@@ -21,8 +21,9 @@ type Account = { id:string; password?:string; name:string; token?:string };
 type Item = { id:string; name:string; quantity:number; unit:string; bought:string; expiry:string; storage:Storage; category?:string|null };
 type Recipe = { id:string; name:string; emoji:string; mins:number; ingredients:string[]; steps:string[]; server?:RecipeResponse };
 type Draft = Omit<Item,'quantity'> & { quantity:string };
-type ItemDraft = Draft & { shoppingName?:string };
-type ScanRow = Draft & { selected:boolean; rawText?:string; suggestion?:string; matched?:boolean; expiryEdited?:boolean };
+// days: 기준 재료의 보관 방법별 기본 보관일. 있으면 보관 위치를 바꿀 때 소비기한을 다시 계산한다(직접 고친 날짜는 유지).
+type ItemDraft = Draft & { shoppingName?:string; days?:StorageDays; expiryEdited?:boolean };
+type ScanRow = Draft & { selected:boolean; rawText?:string; suggestion?:string; matched?:boolean; expiryEdited?:boolean; days?:StorageDays };
 const live = isApiEnabled();
 const recipeArt: Record<string, number> = {
   tomato: require('../assets/fridge/tomato.png'),
@@ -41,6 +42,7 @@ const date = (offset=0) => {
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 };
 const dayNumber = (s:string) => Date.parse(s+'T00:00:00Z')/86400000;
+const expiryFor = (days:StorageDays, storage:Storage) => { const n=days[storage]; return n==null ? '' : date(n); };
 const remaining = (item:Item) => dayNumber(item.expiry)-dayNumber(date());
 const validDate = (s:string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(dayNumber(s)) && new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const expiryText = (item:Item) => remaining(item)<0 ? '기한 '+Math.abs(remaining(item))+'일 지남' : remaining(item)===0 ? '오늘까지' : 'D-'+remaining(item);
@@ -97,17 +99,18 @@ function ScanIngredientPicker({row, onChange}: {row: ScanRow; onChange: (patch: 
   function editName(name: string) {
     setQuery(name);
     onChange({
-      name, suggestion:undefined, matched:undefined,
+      name, suggestion:undefined, matched:undefined, days:undefined,
       ...(!row.expiryEdited && live ? {expiry:''} : {}),
     });
   }
   function choose(item: IngredientMaster) {
     setQuery('');
     const unit = item.defaultUnit ?? '';
+    const days = storageDaysOf(item);
     onChange({
-      name:item.name, matched:true, suggestion:undefined, unit,
+      name:item.name, matched:true, suggestion:undefined, unit, days,
       quantity:unit && unit === row.unit.trim() ? row.quantity : '',
-      ...(!row.expiryEdited ? {expiry:item.defaultDays == null ? '' : date(item.defaultDays)} : {}),
+      ...(!row.expiryEdited ? {expiry:expiryFor(days,row.storage)} : {}),
     });
   }
   return <>
@@ -347,8 +350,9 @@ export default function App(){
     try{
       const matches=live?await fridgeApi.searchIngredients(name):[];
       const master=matches.find(item=>normalize(item.name)===normalize(name));
+      const days=master?storageDaysOf(master):undefined;
       setDraft({id:'',name,shoppingName:name,quantity:'1',unit:master?.defaultUnit??'',
-        bought:date(),expiry:master?.defaultDays!=null?date(master.defaultDays):'',storage:'냉장'});
+        bought:date(),expiry:days?expiryFor(days,'냉장'):'',storage:'냉장',days});
     }catch(e){setMessage(e instanceof Error?e.message:'재료 정보를 불러오지 못했습니다.');}
     finally{setBusy(false);}
   };
@@ -433,8 +437,9 @@ export default function App(){
           <Field label="수량" value={draft.quantity} onChange={v=>setDraft({...draft,quantity:v})} numeric/>
           <Field label="단위" value={draft.unit} onChange={v=>setDraft({...draft,unit:v})} placeholder="개, g, 팩"/>
           <Field label="구매일 (YYYY-MM-DD)" value={draft.bought} onChange={v=>setDraft({...draft,bought:v})}/>
-          <Field label="소비기한 (YYYY-MM-DD)" value={draft.expiry} onChange={v=>setDraft({...draft,expiry:v})}/>
-          <Text style={s.label}>보관 위치</Text><View style={s.chips}>{LOCATIONS.map(l=><Chip key={l} title={l} selected={draft.storage===l} onPress={()=>setDraft({...draft,storage:l})}/>)}</View>
+          <Field label="소비기한 (YYYY-MM-DD)" value={draft.expiry} onChange={v=>setDraft({...draft,expiry:v,expiryEdited:true})}/>
+          <Text style={s.label}>보관 위치</Text><View style={s.chips}>{LOCATIONS.map(l=><Chip key={l} title={l} selected={draft.storage===l} onPress={()=>setDraft({...draft,storage:l,...(draft.days&&!draft.expiryEdited?{expiry:expiryFor(draft.days,l)}:{})})}/>)}</View>
+          {!!draft.days&&!draft.expiryEdited&&!draft.expiry&&<Text style={s.tiny}>{draft.storage} 보관은 기본 소비기한이 없어요. 날짜를 직접 입력하세요.</Text>}
           <Text style={s.note}>보관 가이드 · {guide(draft.name,draft.storage)}</Text>
           {!!error&&<Text style={s.error}>{error}</Text>}<Button title={busy?'저장 중...':'저장하기'} disabled={busy} onPress={()=>{setDeleteCheck(false);saveItem();}}/>
           {draft.id&&<><Button title={deleteCheck?'삭제 확정':'재료 삭제'} danger onPress={()=>{if(deleteCheck){removeItem();setDeleteCheck(false);}else setDeleteCheck(true);}}/>{deleteCheck&&<Button title="삭제 취소" secondary onPress={()=>setDeleteCheck(false)}/>}</>}
@@ -485,7 +490,8 @@ export default function App(){
           {r.quantity==='' && <Text style={s.tiny}>수량을 입력하세요.</Text>}
           <Field label="구매일" value={r.bought} onChange={v=>patchScan(r.id,{bought:v})} placeholder="YYYY-MM-DD"/>
           <Field label="소비기한" value={r.expiry} onChange={v=>patchScan(r.id,{expiry:v,expiryEdited:true})} placeholder="YYYY-MM-DD"/>
-          <View style={s.chips}>{LOCATIONS.map(l=><Chip key={l} title={l} selected={r.storage===l} onPress={()=>patchScan(r.id,{storage:l})}/>)}</View>
+          <View style={s.chips}>{LOCATIONS.map(l=><Chip key={l} title={l} selected={r.storage===l} onPress={()=>patchScan(r.id,{storage:l,...(r.days&&!r.expiryEdited?{expiry:expiryFor(r.days,l)}:{})})}/>)}</View>
+          {!!r.days&&!r.expiryEdited&&!r.expiry&&<Text style={s.tiny}>{r.storage} 보관은 기본 소비기한이 없어요. 날짜를 직접 입력하세요.</Text>}
         </View>)}
         {!!scanError&&<Text style={s.error}>{scanError}</Text>}
         <Button title={busy?'등록 중...':'선택한 재료 등록'} onPress={registerScan} disabled={!scanRows.some(r=>r.selected)||busy}/>

@@ -1,6 +1,6 @@
-# NaengCook DB 설계 (MVP v0.3)
+# NaengCook DB 설계 (MVP v0.4)
 
-작성일 2026-11-05, 수정일 2026-11-23. 아래 DDL은 `V1__init.sql`로 적용했다. v0.3의 변경은 `V2__categories_recipe_details.sql`(구조, 카테고리, 기본 사용자)과
+작성일 2026-11-05, 수정일 2026-12-08. 아래 DDL은 `V1__init.sql`로 적용했다. v0.3의 변경은 `V2__categories_recipe_details.sql`(구조, 카테고리, 기본 사용자)과
 `V3__recipe_seed_data.sql`(레시피·재료 데이터)로 적용했다. 모두 `apps/server/src/main/resources/db/migration`에 있다.
 초기 설계안의 5개 테이블을 기준으로, [`api-spec.md`](./api-spec.md)와 [`recommendation-design.md`](./recommendation-design.md)를 구현하는 데 필요한 내용을 보완했다.
 추천 정책은 초기 설계안이 아니라 `recommendation-design.md`를 기준으로 한다.
@@ -16,8 +16,8 @@ users (1) ──< user_ingredients >── (1) ingredients (1) ──< recipe_in
 
 | 테이블 | 역할 |
 |---|---|
-| `users` | 사용자. MVP는 시드 사용자 1명(id 1, V2)으로 운영한다. |
-| `ingredient_categories` | 카테고리 12개와 카테고리별 기본 보관일(냉장 기준). V2에서 추가했다. |
+| `users` | 사용자. 아이디 계정(`login_id`, `password_hash`, V8)과 카카오 계정(`kakao_user_id`, V9). id 1은 V2의 기본 사용자로, 인증 도입 전 데이터를 보존한다. |
+| `ingredient_categories` | 카테고리 12개와 카테고리별 기본 보관일. V2에서 냉장 기준으로 추가했고, V10에서 냉동·실온 기준을 더했다. |
 | `ingredients` | 식재료 기준 정보(마스터). 추천 매칭의 기준이다. |
 | `ingredient_aliases` | 별칭 사전. 입력된 재료명을 기준 재료로 정규화한다. |
 | `user_ingredients` | 사용자가 보유한 식재료. API의 `/ingredients`가 다루는 데이터다. |
@@ -43,6 +43,8 @@ CREATE TABLE ingredient_categories (
   name                 VARCHAR(50) NOT NULL,   -- UNIQUE
   default_storage_days INT         NULL,       -- 냉장 기준 기본 보관일. '기타'는 NULL
   default_storage_type VARCHAR(20) NULL,       -- 'REFRIGERATED'
+  frozen_storage_days  INT         NULL,       -- V10. 냉동 기본 보관일. NULL이면 사용자가 날짜 입력
+  room_storage_days    INT         NULL,       -- V10. 실온 기본 보관일. NULL이면 사용자가 날짜 입력
   sort_order           INT         NOT NULL,
   PRIMARY KEY (id)
 );
@@ -53,14 +55,23 @@ CREATE TABLE ingredient_categories (
 -- users: 기본 사용자 (1, NULL, '기본 사용자')
 ```
 
-| 카테고리 | 기본 보관일 | 카테고리 | 기본 보관일 |
+| 카테고리 | 냉장 | 냉동 (V10) | 실온 (V10) |
 |---|---|---|---|
-| 육류 | 3일 | 유제품 | 5일 |
-| 가금류 | 2일 | 두부·콩류 | 2일 |
-| 수산물 | 2일 | 달걀류 | 21일 |
-| 채소류 | 5일 | 가공식품 | 3일 |
-| 과일류 | 5일 | 조리식품 | 3일 |
-| 버섯류 | 3일 | 기타 | 없음 |
+| 육류 | 3일 | 90일 | 없음 |
+| 가금류 | 2일 | 90일 | 없음 |
+| 수산물 | 2일 | 60일 | 없음 |
+| 채소류 | 5일 | 30일 | 3일 |
+| 과일류 | 5일 | 60일 | 3일 |
+| 버섯류 | 3일 | 30일 | 없음 |
+| 유제품 | 5일 | 30일 | 없음 |
+| 두부·콩류 | 2일 | 30일 | 없음 |
+| 달걀류 | 21일 | 없음 | 없음 |
+| 가공식품 | 3일 | 30일 | 없음 |
+| 조리식품 | 3일 | 30일 | 없음 |
+| 기타 | 없음 | 없음 | 없음 |
+
+"없음"은 기본값을 두지 않아 사용자가 날짜를 입력한다는 뜻이다(육류 실온, 달걀 냉동처럼 권장하지 않는 보관 포함).
+냉동·실온 일수는 가정용 냉동(-18℃) 기준의 보수적인 초기값이며, 바꿀 때는 새 마이그레이션으로 조정한다.
 
 기본 보관일은 가정용 냉장고(4℃ 이하)와 신선한 재료를 기준으로 한 **권장 관리일 계산값**이다. 제품의 소비기한이나 식품 안전 기한이 아니다.
 
@@ -171,7 +182,7 @@ CREATE TABLE recipe_ingredients (
   (예: `달걀`→`계란`, `다진마늘`→`마늘`, `파`→`대파`). 합친 이름은 `ingredient_aliases`에 남겨 사용자 입력에도 쓴다.
   `무명실`, `꼬치` 같은 조리 도구는 뺐다. 결과: 기준 재료 579개, 별칭 106개, 레시피 재료 5,806행.
 - **필수 여부:** 원본 재료 구분이 `주재료`면 필수, `부재료`·`양념`이면 선택이다. 단, 물·소금·설탕·간장·식용유 같은 기본 양념은
-  `주재료`로 와도 선택으로 둔다(목록은 스크립트의 `$Pantry`). 필수 재료가 하나도 없는 레시피 3개는 추천에 나오지 않는다.
+  `주재료`로 와도 선택으로 둔다(목록은 스크립트의 `$Pantry`). 이 규칙 때문에 필수 재료가 하나도 없던 레시피 3개(다시마냉국, 두부다시마말이, 다시마볶음)는 V11에서 주재료(다시마, 두부)를 필수로 고쳤다. 스크립트로 V3를 다시 만들 때도 다시마가 필수로 남도록 `$Pantry`를 확인한다.
 - **카테고리:** 원본에 없어서 스크립트의 이름 규칙으로 정했다. 양념·곡류·면·건어물·김치는 `기타`다. 잘못 분류된 재료는 스크립트의
   `$CategoryOverride`에 추가하고 다시 생성한다.
 - **기본 단위:** 레시피에서 가장 많이 쓴 보유 단위(개, g, 모, 마리 등)다. 큰술·컵 같은 계량 단위는 쓰지 않는다.
@@ -180,20 +191,32 @@ CREATE TABLE recipe_ingredients (
 
 ## 동작 규칙
 
-- **단일 사용자:** 인증 전까지 시드 사용자 1명의 `user_id`를 서버에서 고정해 사용한다. 인증을 도입해도 테이블 구조는 유지된다.
+- **사용자 구분:** 로그인 세션(`account_sessions`, V8)의 Bearer 토큰으로 `user_id`를 정한다. 계정마다 냉장고와 추천이 따로이며, 회원 탈퇴 시 세션과 보유 재료는 FK CASCADE로 함께 삭제된다.
 - **재료명 저장:** `POST`/`PUT`의 `name`은 별칭 사전과 `ingredients.name`을 거쳐 `ingredient_id`로 변환한다.
 - **재료 선택과 직접 추가:** 앱은 자동완성(`GET /ingredient-master`)으로 기준 재료를 고르게 한다. 목록에 없는 재료는 사용자가 "직접 추가"를 누르면 이름만 있는 `ingredients` 행을 만들어 연결한다.
 - **추천 매칭:** 재료명 문자열이 아니라 `ingredient_id`의 일치 여부로 판단한다. 대체 재료는 인정하지 않는다.
 - **중복 보유:** 같은 재료를 날짜가 다르게 여러 건 보유할 수 있으므로 `(user_id, ingredient_id)`를 UNIQUE로 두지 않는다. 추천에서는 재료 1개로 세고, 임박 판정에는 가장 빠른 `management_date`를 사용한다.
-- **관리 날짜:** 최초 등록 시 요청에 날짜가 없으면 서버가 `오늘 + 기본 보관일`로 정한다. 기본 보관일은 `ingredients.default_days`(재료별 예외)가 우선이고, 없으면 카테고리(요청 값 → 기준 재료 순)의 `default_storage_days`다. 둘 다 없으면(`기타`, 분류 없는 직접 추가) 사용자가 날짜를 입력한다.
+- **관리 날짜:** 최초 등록 시 요청에 날짜가 없으면 서버가 `오늘 + 기본 보관일`로 정한다. 기본 보관일은 보관 방법(`storage_type`)에 따라 다르다.
+  냉장은 `ingredients.default_days`(재료별 예외)가 우선이고, 없으면 카테고리(요청 값 → 기준 재료 순)의 `default_storage_days`다.
+  냉동·실온은 카테고리의 `frozen_storage_days`·`room_storage_days`다(재료별 예외값은 냉장 기준이라 쓰지 않는다).
+  값이 없으면(`기타`, 분류 없는 직접 추가, 육류 실온 등) 사용자가 날짜를 입력한다.
 - **관리 날짜 변경:** 분류나 보관 방식을 바꿔도 다시 계산하지 않는다. 사용자가 날짜를 직접 수정할 때만 바뀐다.
 - **필수 재료:** 기본 양념과 없어도 되는 재료는 `is_required = FALSE`로 넣는다. 레시피마다 필수 재료를 1개 이상 둔다. 추천 계산 규칙은 `recommendation-design.md`를 따른다.
 - **분류 값:** `category`는 문자열로 저장하고 `ingredient_categories.name`을 FK로 참조한다. `storage_type`은 문자열이며 애플리케이션에서 검증한다.
-- **MVP 미사용 컬럼:** `storage_type`, `purchase_date`는 MVP API에서 입력받지 않으므로 NULL로 둔다. 후속 기능을 위해 컬럼은 유지한다.
+- **보관 방법(`storage_type`):** API의 `storageType`으로 저장한다. 값은 `REFRIGERATED`, `FROZEN`, `ROOM_TEMPERATURE`이고, 등록 시 생략하면 `REFRIGERATED`다. 이 기능 전에 등록된 행은 NULL이며 API는 `REFRIGERATED`로 내려준다.
+- **MVP 미사용 컬럼:** `purchase_date`는 MVP API에서 입력받지 않으므로 NULL로 둔다. 후속 기능을 위해 컬럼은 유지한다.
 - **테이블 구조:** 카테고리는 기본 보관일을 서버 DB에서 관리하려고 `ingredient_categories`로 분리했다(v0.3). `default_unit`은 컬럼으로 유지한다.
-- **냉동·실온:** 기본 보관일은 냉장 기준만 있다. 보관 방식별 기준은 후속 단계에서 정한다.
+- **냉동·실온:** 카테고리별 냉동·실온 기본 보관일을 V10에서 추가했다(위 표). 재료별 냉동·실온 예외값은 아직 없다.
 - **스키마 적용:** `ddl-auto=none`을 유지하고, 구현 시 Flyway 마이그레이션 파일(`V1__init.sql` 등)을 커밋해 팀원의 로컬 DB를 맞춘다. 테스트는 H2 `MODE=MySQL`에서 같은 마이그레이션을 실행한다.
 - **재료 삭제:** `ingredients` 행이 보유 기록이나 레시피에서 쓰이는 동안에는 삭제할 수 없다.
+
+## 변경 이력 (v0.3 → v0.4)
+
+| 항목 | 기존 | 변경 | 이유 |
+|---|---|---|---|
+| `user_ingredients.storage_type` | MVP 미사용, NULL | API `storageType`으로 저장·조회 | 냉동·실온으로 고른 재료가 냉장으로 보이던 문제를 고쳤다. |
+| `ingredient_categories` | 냉장 기본 보관일만 | `frozen_storage_days`, `room_storage_days` 추가(V10) | 냉동으로 넣은 고기가 냉장 기준(D-3)으로 잡히지 않게 한다. |
+| 필수 재료 없는 레시피 | 3개가 추천에 나오지 않음 | 주재료를 필수로 수정(V11) | 다시마가 기본 양념 목록에 걸려 선택 재료가 되었다. |
 
 ## 변경 이력 (v0.2 → v0.3)
 

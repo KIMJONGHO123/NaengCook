@@ -66,9 +66,10 @@ public class IngredientService {
 		if (unit == null) {
 			throw ApiException.badRequest("단위(unit)를 입력하세요");
 		}
+		String storageType = storageType(request.storageType(), IngredientDtos.DEFAULT_STORAGE_TYPE);
 		LocalDate managementDate = request.expirationDate() != null
 			? request.expirationDate()
-			: defaultManagementDate(master, category);
+			: defaultManagementDate(master, category, storageType);
 
 		var keys = new GeneratedKeyHolder();
 		jdbc.update(con -> {
@@ -81,7 +82,7 @@ public class IngredientService {
 			ps.setBigDecimal(3, request.quantity());
 			ps.setString(4, unit);
 			ps.setString(5, category);
-			ps.setString(6, storageType(request.storageType(), IngredientDtos.DEFAULT_STORAGE_TYPE));
+			ps.setString(6, storageType);
 			ps.setObject(7, managementDate);
 			ps.setTimestamp(8, Timestamp.valueOf(LocalDateTime.now(clock)));
 			return ps;
@@ -127,7 +128,8 @@ public class IngredientService {
 		String prefix = like.substring(1);
 		return jdbc.query("""
 			SELECT i.id, i.name, i.category, i.default_unit,
-			       COALESCE(i.default_days, c.default_storage_days) AS default_days
+			       COALESCE(i.default_days, c.default_storage_days) AS default_days,
+			       c.frozen_storage_days, c.room_storage_days
 			FROM ingredients i
 			LEFT JOIN ingredient_categories c ON c.name = i.category
 			WHERE i.name LIKE ?
@@ -136,7 +138,9 @@ public class IngredientService {
 			LIMIT 10
 			""",
 			(rs, n) -> new IngredientMasterResponse(rs.getLong("id"), rs.getString("name"), rs.getString("category"),
-				rs.getString("default_unit"), (Integer) rs.getObject("default_days", Integer.class)),
+				rs.getString("default_unit"), (Integer) rs.getObject("default_days", Integer.class),
+				(Integer) rs.getObject("frozen_storage_days", Integer.class),
+				(Integer) rs.getObject("room_storage_days", Integer.class)),
 			like, like, q, prefix);
 	}
 
@@ -172,23 +176,30 @@ public class IngredientService {
 	}
 
 	/**
-	 * 기본 관리 날짜 = 오늘 + 기본 보관일.
-	 * 기본 보관일은 재료별 예외값(ingredients.default_days)이 우선이고, 없으면 카테고리 기본 보관일이다.
+	 * 기본 관리 날짜 = 오늘 + 보관 방법별 기본 보관일.
+	 * 냉장: 재료별 예외값(ingredients.default_days)이 우선이고, 없으면 카테고리 냉장 기본 보관일이다.
+	 * 냉동·실온: 카테고리의 냉동·실온 기본 보관일이다. 재료별 예외값은 냉장 기준이라 쓰지 않는다.
 	 * 카테고리는 요청 값이 우선이고, 없으면 기준 재료의 카테고리다.
 	 */
-	private LocalDate defaultManagementDate(MasterIngredient master, String requestCategory) {
-		Integer days = master.defaultDays();
+	private LocalDate defaultManagementDate(MasterIngredient master, String requestCategory, String storageType) {
+		String category = requestCategory != null ? requestCategory : master.category();
+		Integer days = switch (storageType) {
+			case "FROZEN" -> categoryDays(category, "frozen_storage_days");
+			case "ROOM_TEMPERATURE" -> categoryDays(category, "room_storage_days");
+			default -> master.defaultDays() != null ? master.defaultDays() : categoryDays(category, "default_storage_days");
+		};
 		if (days == null) {
-			String category = requestCategory != null ? requestCategory : master.category();
-			if (category != null) {
-				days = jdbc.queryForObject(
-					"SELECT default_storage_days FROM ingredient_categories WHERE name = ?", Integer.class, category);
-			}
-		}
-		if (days == null) {
-			throw ApiException.badRequest("기본 보관일이 없는 재료입니다. expirationDate를 입력하세요");
+			throw ApiException.badRequest("이 보관 방법의 기본 보관일이 없는 재료입니다. expirationDate를 입력하세요");
 		}
 		return LocalDate.now(clock).plusDays(days);
+	}
+
+	/** column은 이 클래스의 상수만 넘긴다(사용자 입력 아님). */
+	private Integer categoryDays(String category, String column) {
+		if (category == null) {
+			return null;
+		}
+		return jdbc.queryForObject("SELECT " + column + " FROM ingredient_categories WHERE name = ?", Integer.class, category);
 	}
 
 	private String validCategory(String category) {
