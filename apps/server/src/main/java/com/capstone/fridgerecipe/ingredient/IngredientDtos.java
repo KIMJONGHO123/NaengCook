@@ -45,12 +45,17 @@ public final class IngredientDtos {
 		LocalDate createdAt) {
 	}
 
-	/** 자동완성 결과. defaultDays는 재료별 예외값이 없으면 카테고리 기본 보관일이다. */
+	/**
+	 * 자동완성 결과. defaultDays는 냉장 기준으로, 재료별 예외값이 없으면 카테고리 기본 보관일이다.
+	 * frozenDays·roomDays는 카테고리의 냉동·실온 기본 보관일이며, null이면 사용자가 날짜를 입력한다.
+	 */
 	public record IngredientMasterResponse(
 		long id,
 		String name,
 		String category,
 		String defaultUnit,
-		Integer defaultDays) {
+		Integer defaultDays,
+		Integer frozenDays,
+		Integer roomDays) {
 	}
 }

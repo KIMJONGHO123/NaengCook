@@ -298,6 +298,75 @@ class FridgeFlowTests extends AccountTestSupport {
 	}
 
 	@Test
+	void defaultDateDependsOnStorageType() throws Exception {
+		// 자동완성은 보관 방법별 기본 보관일을 함께 준다. 육류는 냉장 3일, 냉동 90일, 실온 없음.
+		mvc.perform(get("/api/ingredient-master").param("query", "돼지고기"))
+			.andExpect(jsonPath("$[0].defaultDays").value(3))
+			.andExpect(jsonPath("$[0].frozenDays").value(90))
+			.andExpect(jsonPath("$[0].roomDays").doesNotExist());
+
+		assertThat(add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g")).get("daysLeft").asInt()).isEqualTo(3);
+		assertThat(add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g", "storageType", "FROZEN"))
+			.get("daysLeft").asInt()).isEqualTo(90);
+		assertThat(add(Map.of("name", "양파", "quantity", 2, "storageType", "ROOM_TEMPERATURE"))
+			.get("daysLeft").asInt()).isEqualTo(3);
+
+		// 기본값이 없는 보관 방법은 날짜를 직접 보내야 한다.
+		post("/api/ingredients", Map.of("name", "돼지고기", "quantity", 300, "unit", "g", "storageType", "ROOM_TEMPERATURE"))
+			.andExpect(status().isBadRequest());
+		post("/api/ingredients", Map.of("name", "계란", "quantity", 10, "storageType", "FROZEN"))
+			.andExpect(status().isBadRequest());
+		assertThat(add(Map.of("name", "돼지고기", "quantity", 300, "unit", "g", "storageType", "ROOM_TEMPERATURE",
+			"expirationDate", today.plusDays(1).toString())).get("daysLeft").asInt()).isEqualTo(1);
+	}
+
+	@Test
+	void recipesThatHadNoRequiredIngredientAreRecommended() throws Exception {
+		assertThat(jdbc.queryForObject("""
+			SELECT COUNT(*) FROM recipes r
+			WHERE NOT EXISTS (SELECT 1 FROM recipe_ingredients ri WHERE ri.recipe_id = r.id AND ri.is_required = TRUE)
+			""", Integer.class)).isZero();
+
+		add(Map.of("name", "다시마", "quantity", 1, "unit", "장", "expirationDate", today.plusDays(30).toString()));
+		JsonNode list = recommendations();
+		assertThat(find(list, 300)).as("다시마볶음").isNotNull();
+		assertThat(find(list, 17)).as("다시마냉국").isNotNull();
+	}
+
+	@Test
+	void tiesPreferRecipesUsingMoreOwnedIngredients() throws Exception {
+		// 필수 재료 계란 하나만 맞는 레시피가 많아 동점이 생긴다. 선택 재료(소금·식용유)를 가진 레시피가 앞서야 한다.
+		for (String name : List.of("계란", "소금", "식용유")) {
+			add(Map.of("name", name, "quantity", 1, "unit", "개", "expirationDate", today.plusDays(30).toString()));
+		}
+		JsonNode list = recommendations();
+		assertThat(list.size()).isGreaterThan(1);
+		for (int i = 1; i < list.size(); i++) {
+			JsonNode a = list.get(i - 1), b = list.get(i);
+			if (a.get("score").asDouble() != b.get("score").asDouble()) {
+				assertThat(a.get("score").asDouble()).isGreaterThan(b.get("score").asDouble());
+				continue;
+			}
+			int missingA = a.get("missingIngredients").size(), missingB = b.get("missingIngredients").size();
+			assertThat(missingA).isLessThanOrEqualTo(missingB);
+			if (missingA == missingB) {
+				assertThat(ownedCount(a)).as(a.get("recipe").get("name") + " vs " + b.get("recipe").get("name"))
+					.isGreaterThanOrEqualTo(ownedCount(b));
+			}
+		}
+	}
+
+	private JsonNode recommendations() throws Exception {
+		return json.readTree(mvc.perform(get("/api/recommendations").header("Authorization", authorization).param("limit", "100"))
+			.andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+	}
+
+	private static long ownedCount(JsonNode recommendation) {
+		return java.util.stream.StreamSupport.stream(recommendation.get("ingredientAvailability").spliterator(), false)
+			.filter(JsonNode::asBoolean).count();
+	}
+
+	@Test
 	void deletingAccountRemovesOnlyThatUsersDataAndSessions() throws Exception {
 		add(Map.of("name", "계란", "quantity", 1));
 		String other = signup("other");

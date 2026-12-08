@@ -84,7 +84,7 @@ public class RecommendationService {
 				rs.getBoolean("is_required")));
 		});
 
-		List<Recommendation> result = new ArrayList<>();
+		List<Ranked> result = new ArrayList<>();
 		for (RecipeCandidate recipe : recipes.values()) {
 			List<String> ownedNames = new ArrayList<>();
 			List<String> missingNames = new ArrayList<>();
@@ -115,15 +115,25 @@ public class RecommendationService {
 			double score = W_EXPIRING * expiringUsed.size()
 				+ W_MATCH * ownedNames.size() / total
 				- W_MISSING * penalty;
-			result.add(new Recommendation(new RecipeSummary(recipe.id, recipe.name),
+			int ownedAll = (int) ingredientAvailability.values().stream().filter(Boolean::booleanValue).count();
+			result.add(new Ranked(new Recommendation(new RecipeSummary(recipe.id, recipe.name),
 				BigDecimal.valueOf(score).setScale(2, RoundingMode.HALF_UP).doubleValue(),
-				ownedNames, missingNames, expiringUsed, ownedNames.size(), total, ingredientAvailability));
+				ownedNames, missingNames, expiringUsed, ownedNames.size(), total, ingredientAvailability),
+				ownedAll, recipe.ingredients.size()));
 		}
 
-		// 5. 점수 내림차순(같으면 레시피 id 오름차순)
-		result.sort(Comparator.comparingDouble(Recommendation::score).reversed()
-			.thenComparingLong(r -> r.recipe().id()));
-		return result.size() > limit ? result.subList(0, limit) : result;
+		// 5. 점수 내림차순. 동점이면 ① 부족한 필수 재료가 적은 순 ② 선택 재료까지 포함해 보유 재료가 많은 순
+		//    ③ 전체 재료 수가 적은(간단한) 순 ④ 레시피 id 순
+		result.sort(Comparator.comparingDouble((Ranked r) -> r.recommendation().score()).reversed()
+			.thenComparingInt(r -> r.recommendation().missingIngredients().size())
+			.thenComparing(Comparator.comparingInt(Ranked::ownedAll).reversed())
+			.thenComparingInt(Ranked::ingredientCount)
+			.thenComparingLong(r -> r.recommendation().recipe().id()));
+		return result.stream().limit(limit).map(Ranked::recommendation).toList();
+	}
+
+	/** 정렬용. 선택 재료까지 포함한 보유 재료 수와 전체 재료 수는 응답에 넣지 않는다. */
+	private record Ranked(Recommendation recommendation, int ownedAll, int ingredientCount) {
 	}
 
 	public record Recommendation(

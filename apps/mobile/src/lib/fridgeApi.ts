@@ -23,8 +23,17 @@ export type IngredientMaster = {
   id: number;
   name: string;
   defaultUnit: string | null;
+  /** 냉장 기본 보관일. */
   defaultDays: number | null;
+  frozenDays?: number | null;
+  roomDays?: number | null;
 };
+
+/** 보관 방법별 기본 보관일. null이면 기본값이 없어 사용자가 날짜를 입력한다. */
+export type StorageDays = Record<Storage, number | null>;
+
+export const storageDaysOf = (m: { defaultDays: number | null; frozenDays?: number | null; roomDays?: number | null }): StorageDays =>
+  ({ 냉장: m.defaultDays, 냉동: m.frozenDays ?? null, 실온: m.roomDays ?? null });
 
 export type Recognition = {
   unitDefaulted: boolean;
@@ -41,6 +50,8 @@ export type Recognition = {
   suggestion?: string;
   /** 기준 재료와 이름이 정확히 일치했는지. false면 날짜를 직접 입력해야 한다. */
   matched?: boolean;
+  /** 일치한 기준 재료의 보관 방법별 기본 보관일. 보관 위치를 바꾸면 날짜를 다시 계산한다. */
+  days?: StorageDays;
 };
 
 export type RecipeResponse = {
@@ -96,6 +107,8 @@ type ServerRecognizedItem = {
   unit: string | null;
   category: string | null;
   defaultDays: number | null;
+  frozenDays?: number | null;
+  roomDays?: number | null;
   suggestion?: string | null;
 };
 
@@ -213,6 +226,7 @@ const toRecognition = (r: ServerRecognizedItem, index: number): Recognition => (
   rawText: r.rawText || undefined,
   suggestion: r.suggestion || undefined,
   matched: r.matched,
+  days: r.matched ? storageDaysOf(r) : undefined,
 });
 
 const parseMinutes = (cookingTime: string | null) => {

@@ -64,12 +64,14 @@ public class RecognitionService {
 		List<String> names = new ArrayList<>();
 		jdbc.query("""
 			SELECT i.id, i.name, i.category, i.default_unit,
-			       COALESCE(i.default_days, c.default_storage_days) AS default_days
+			       COALESCE(i.default_days, c.default_storage_days) AS default_days,
+			       c.frozen_storage_days, c.room_storage_days
 			FROM ingredients i LEFT JOIN ingredient_categories c ON c.name = i.category
 			ORDER BY i.id
 			""", rs -> {
 			Master m = new Master(rs.getLong("id"), rs.getString("name"), rs.getString("category"),
-				rs.getString("default_unit"), (Integer) rs.getObject("default_days", Integer.class));
+				rs.getString("default_unit"), (Integer) rs.getObject("default_days", Integer.class),
+				(Integer) rs.getObject("frozen_storage_days", Integer.class), (Integer) rs.getObject("room_storage_days", Integer.class));
 			lookup.putIfAbsent(normalize(m.name()), m);
 			byId.put(m.id(), m);
 			names.add(m.name());
@@ -87,12 +89,13 @@ public class RecognitionService {
 			Master m = lookup.get(normalize(raw.name()));
 			if (m != null) {
 				result.add(new RecognizedItem(m.name(), true, raw.rawText(), raw.quantity(),
-					raw.unit() != null ? raw.unit() : m.defaultUnit(), m.category(), m.defaultDays(), null, raw.unit() == null));
+					raw.unit() != null ? raw.unit() : m.defaultUnit(), m.category(), m.defaultDays(), m.frozenDays(), m.roomDays(),
+					null, raw.unit() == null));
 				continue;
 			}
 			// 그 밖에는 매칭하지 않는다. AI가 같은 재료로 본 후보는 기준 재료에 실제로 있을 때만 제안으로 돌려준다.
 			Master suggested = raw.suggestion() == null ? null : lookup.get(normalize(raw.suggestion()));
-			result.add(new RecognizedItem(raw.name(), false, raw.rawText(), raw.quantity(), raw.unit(), null, null,
+			result.add(new RecognizedItem(raw.name(), false, raw.rawText(), raw.quantity(), raw.unit(), null, null, null, null,
 				suggested == null ? null : suggested.name(), raw.unit() == null));
 		}
 		return result;
@@ -123,9 +126,10 @@ public class RecognitionService {
 	 * 사용자가 고르면 그 이름으로, 아니면 "직접 추가" 확인을 받아 등록한다.
 	 */
 	public record RecognizedItem(String name, boolean matched, String rawText, BigDecimal quantity, String unit,
-		String category, Integer defaultDays, String suggestion, boolean unitDefaulted) {
+		String category, Integer defaultDays, Integer frozenDays, Integer roomDays, String suggestion, boolean unitDefaulted) {
 	}
 
-	private record Master(long id, String name, String category, String defaultUnit, Integer defaultDays) {
+	private record Master(long id, String name, String category, String defaultUnit, Integer defaultDays,
+		Integer frozenDays, Integer roomDays) {
 	}
 }
